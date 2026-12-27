@@ -45,6 +45,7 @@ use core::slice::Slice;
 use core::option::Option;
 use core::hash::{Seed, SeedHash};
 use alloc::heap::{checked_add, checked_mul};
+use alloc::bytes::{copy_bytes, padding_for};
 
 /// One chunk of an arena: its data block, how many of its bytes are in
 /// use, its size, and the chunk made before it (null for the root). Used by
@@ -72,130 +73,124 @@ struct Arena! {
     marker: Brand['k],
 }
 
-/// The padding that brings the address `at` up to the next multiple of
-/// `alignment`. `alignment` is a power of two (`core::mem::alignof`),
-/// so this is a mask rather than a division. Callers pass the address, not
-/// an offset into a chunk, so the result holds whatever alignment the heap
-/// gave the chunk.
-fn padding_for(at: usize, alignment: usize) -> usize {
-    (0usize - at) & (alignment - 1usize)
-}
-
-/// Whether `need` bytes, after `padding`, fit in a chunk with `used` of its
-/// `cap` bytes taken.
-///
-/// Check capacity by subtraction so wrapping usize addition cannot make an
-/// out-of-bounds allocation appear to fit.
-fn has_room(used: usize, cap: usize, padding: usize, need: usize) -> bool {
-    if used > cap {
-        false
-    } else {
-        let remaining = cap - used;
-        if padding > remaining {
+// The chunk chain's steps: a bare impl, so they are named nowhere else.
+impl Chunk {
+    /// Whether `need` bytes, after `padding`, fit in a chunk with `used` of its
+    /// `cap` bytes taken.
+    ///
+    /// Check capacity by subtraction so wrapping usize addition cannot make an
+    /// out-of-bounds allocation appear to fit.
+    fn has_room(used: usize, cap: usize, padding: usize, need: usize) -> bool {
+        if used > cap {
             false
         } else {
-            need <= remaining - padding
+            let remaining = cap - used;
+            if padding > remaining {
+                false
+            } else {
+                need <= remaining - padding
+            }
         }
     }
-}
 
-/// Allocates the chunk header for an already-allocated data buffer. Kept
-/// separate from `new_chunk` so that `Arena!::new` can pass the root buffer's
-/// `Uninit!` straight to `Allocation!::adopt_value`, which records the
-/// allocator's extent.
-///
-/// The header is a small, separate heap allocation (simpler than packing
-/// it into the front of `data`, at the cost of one extra alloc/drop pair
-/// per chunk), and is arena-private in every chunk including the root.
-///
-/// Caller: `data` is a live block of `cap` bytes, and `next` is null or
-/// the arena's live current chunk. Behind a chunk, the new one owns `data`
-/// from now on; with a null `next` it is the root, whose block the arena's
-/// `Allocation!` keeps (`Arena!::new`) and the free walk skips.
-unsafe fn new_header(data: *u8, cap: usize, next: *Chunk) -> *Chunk {
-    let hdr_uninit = HeapAllocator::alloc(sizeof[Chunk]());
-    let hdr_bytes = hdr_uninit.into_raw();
-    let hdr = unsafe (hdr_bytes as *Chunk);
-    let zero = 0usize;
-    unsafe *hdr = Chunk.{ data, used: zero, cap, next };
-    hdr
-}
-
-/// A fresh chunk ahead of `next`, the current one, with room for at least
-/// `min_cap` bytes: twice `next`'s capacity up to 1 MiB, so a small arena
-/// stays small and a large one takes few chunks, or bigger if the single
-/// allocation that triggered growth needs more than that on its own. Used
-/// for chunks 2..n only (`Arena!::new` builds the root itself, because the
-/// root's buffer is the tracked one); its data buffer never becomes an
-/// `Allocation!` and is freed by `free_chain_after_root_release`.
-///
-/// Caller: `next` is the arena's live current chunk.
-unsafe fn new_chunk(min_cap: usize, next: *Chunk) -> *Chunk {
-    let { data: _, used: _, cap: next_cap, next: _ } = unsafe *next;
-    let max_cap = 1048576usize;
-    let doubled = if next_cap >= max_cap / 2usize {
-        max_cap
-    } else {
-        next_cap * 2usize
-    };
-    let base_cap = if doubled > 4096usize {
-        doubled
-    } else {
-        4096usize
-    };
-    let cap = if min_cap > base_cap { min_cap } else { base_cap };
-    let data_uninit = HeapAllocator::alloc(cap);
-    let data = data_uninit.into_raw();
-    unsafe new_header(data, cap, next)
-}
-
-/// Reserves `need` bytes at `alignment` in `cur`, growing into a new chunk
-/// when it lacks room, and returns the chunk the bytes are in and their
-/// address. Everything in `Arena!::alloc` that does not depend on its `T`,
-/// kept out of it so each instantiation stays a few statements.
-///
-/// Caller: `cur` is the arena's live current chunk, and `alignment` is a
-/// nonzero power of two.
-unsafe fn bump_chunk(cur: *Chunk, need: usize, alignment: usize) -> (*Chunk, *u8) {
-    let { data: d, used: u, cap: c, next: n } = unsafe *cur;
-    let padding = padding_for(unsafe (d as usize) + u, alignment);
-    if has_room(u, c, padding, need) {
-        let start = u + padding;
-        unsafe *cur = Chunk.{ data: d, used: start + need, cap: c, next: n };
-        (cur, unsafe offset(d, start))
-    } else {
-        // Room for the padding too, whatever alignment the heap gives.
-        let fresh = unsafe new_chunk(checked_add(need, alignment), cur);
-        let { data: d2, used: u2, cap: c2, next: n2 } = unsafe *fresh;
-        let start = u2 + padding_for(unsafe (d2 as usize) + u2, alignment);
-        unsafe *fresh = Chunk.{ data: d2, used: start + need, cap: c2, next: n2 };
-        (fresh, unsafe offset(d2, start))
+    /// Allocates the chunk header for an already-allocated data buffer. Kept
+    /// separate from `new_chunk` so that `Arena!::new` can pass the root buffer's
+    /// `Uninit!` straight to `Allocation!::adopt_value`, which records the
+    /// allocator's extent.
+    ///
+    /// The header is a small, separate heap allocation (simpler than packing
+    /// it into the front of `data`, at the cost of one extra alloc/drop pair
+    /// per chunk), and is arena-private in every chunk including the root.
+    ///
+    /// Caller: `data` is a live block of `cap` bytes, and `next` is null or
+    /// the arena's live current chunk. Behind a chunk, the new one owns `data`
+    /// from now on; with a null `next` it is the root, whose block the arena's
+    /// `Allocation!` keeps (`Arena!::new`) and the free walk skips.
+    unsafe fn new_header(data: *u8, cap: usize, next: *Chunk) -> *Chunk {
+        let hdr_uninit = HeapAllocator::alloc(sizeof[Chunk]());
+        let hdr_bytes = hdr_uninit.into_raw();
+        let hdr = unsafe (hdr_bytes as *Chunk);
+        let zero = 0usize;
+        unsafe *hdr = Chunk.{ data, used: zero, cap, next };
+        hdr
     }
-}
 
-/// Frees every chunk's header, plus every non-root chunk's data buffer.
-///
-/// Caller: `c` is the arena's current chunk, and `Arena!::dispose` has
-/// already freed the root chunk's data buffer through `Allocation!::release` and disposing of the `Uninit!`, so freeing
-/// it here would be a double free. The walk skips exactly the root because
-/// the root is the chain's tail: `new_chunk` prepends (it stores
-/// `next: cur`), `Arena!::new` builds the root with a null `next`, and
-/// nothing else writes a chunk's `next`, so `next == null` holds for the
-/// root alone.
-unsafe fn free_chain_after_root_release(c: *Chunk) -> () {
-    let z = 0usize;
-    let nullc = unsafe (z as *Chunk);
-    var cur = c;
-    while cur != nullc {
-        let { data: d, used: u, cap: cc, next: n } = unsafe *cur;
-        let u2 = if n == nullc {
-            ()
+    /// A fresh chunk ahead of `next`, the current one, with room for at least
+    /// `min_cap` bytes: twice `next`'s capacity up to 1 MiB, so a small arena
+    /// stays small and a large one takes few chunks, or bigger if the single
+    /// allocation that triggered growth needs more than that on its own. Used
+    /// for chunks 2..n only (`Arena!::new` builds the root itself, because the
+    /// root's buffer is the tracked one); its data buffer never becomes an
+    /// `Allocation!` and is freed by `free_chain_after_root_release`.
+    ///
+    /// Caller: `next` is the arena's live current chunk.
+    unsafe fn new_chunk(min_cap: usize, next: *Chunk) -> *Chunk {
+        let { data: _, used: _, cap: next_cap, next: _ } = unsafe *next;
+        let max_cap = 1048576usize;
+        let doubled = if next_cap >= max_cap / 2usize {
+            max_cap
         } else {
-            Dispose::dispose(unsafe HeapAllocator::adopt_raw(d))
+            next_cap * 2usize
         };
-        let hb = unsafe (cur as *u8);
-        let u3 = Dispose::dispose(unsafe HeapAllocator::adopt_raw(hb));
-        cur = n;
+        let base_cap = if doubled > 4096usize {
+            doubled
+        } else {
+            4096usize
+        };
+        let cap = if min_cap > base_cap { min_cap } else { base_cap };
+        let data_uninit = HeapAllocator::alloc(cap);
+        let data = data_uninit.into_raw();
+        unsafe Chunk::new_header(data, cap, next)
+    }
+
+    /// Reserves `need` bytes at `alignment` in `cur`, growing into a new chunk
+    /// when it lacks room, and returns the chunk the bytes are in and their
+    /// address. Everything in `Arena!::alloc` that does not depend on its `T`,
+    /// kept out of it so each instantiation stays a few statements.
+    ///
+    /// Caller: `cur` is the arena's live current chunk, and `alignment` is a
+    /// nonzero power of two.
+    unsafe fn bump_chunk(cur: *Chunk, need: usize, alignment: usize) -> (*Chunk, *u8) {
+        let { data: d, used: u, cap: c, next: n } = unsafe *cur;
+        let padding = padding_for(unsafe (d as usize) + u, alignment);
+        if Chunk::has_room(u, c, padding, need) {
+            let start = u + padding;
+            unsafe *cur = Chunk.{ data: d, used: start + need, cap: c, next: n };
+            (cur, unsafe offset(d, start))
+        } else {
+            // Room for the padding too, whatever alignment the heap gives.
+            let fresh = unsafe Chunk::new_chunk(checked_add(need, alignment), cur);
+            let { data: d2, used: u2, cap: c2, next: n2 } = unsafe *fresh;
+            let start = u2 + padding_for(unsafe (d2 as usize) + u2, alignment);
+            unsafe *fresh = Chunk.{ data: d2, used: start + need, cap: c2, next: n2 };
+            (fresh, unsafe offset(d2, start))
+        }
+    }
+
+    /// Frees every chunk's header, plus every non-root chunk's data buffer.
+    ///
+    /// Caller: `c` is the arena's current chunk, and `Arena!::dispose` has
+    /// already freed the root chunk's data buffer through `Allocation!::release` and disposing of the `Uninit!`, so freeing
+    /// it here would be a double free. The walk skips exactly the root because
+    /// the root is the chain's tail: `new_chunk` prepends (it stores
+    /// `next: cur`), `Arena!::new` builds the root with a null `next`, and
+    /// nothing else writes a chunk's `next`, so `next == null` holds for the
+    /// root alone.
+    unsafe fn free_chain_after_root_release(c: *Chunk) -> () {
+        let z = 0usize;
+        let nullc = unsafe (z as *Chunk);
+        var cur = c;
+        while cur != nullc {
+            let { data: d, used: u, cap: cc, next: n } = unsafe *cur;
+            let u2 = if n == nullc {
+                ()
+            } else {
+                Dispose::dispose(unsafe HeapAllocator::adopt_raw(d))
+            };
+            let hb = unsafe (cur as *u8);
+            let u3 = Dispose::dispose(unsafe HeapAllocator::adopt_raw(hb));
+            cur = n;
+        }
     }
 }
 
@@ -214,7 +209,7 @@ exposed impl Arena! {
         // a value in `marker`, because `alloc` brands pointers this module
         // computes itself.
         let (d, am) = base_ref.into_parts();
-        let c = unsafe new_header(d, cap, nullchunk);
+        let c = unsafe Chunk::new_header(d, cap, nullchunk);
         pack 'open1. (tag, Arena!.{ root: a, current: c, marker: am })
     }
 }
@@ -234,7 +229,7 @@ exposed impl Arena!['k] {
     /// no longer than the arena lives.
     unsafe fn reserve_aligned(@self, bytes: usize, alignment: usize) -> *u8 {
         let { root, current, marker } = self;
-        let (next, base) = unsafe bump_chunk(current, bytes, alignment);
+        let (next, base) = unsafe Chunk::bump_chunk(current, bytes, alignment);
         self = Arena!.{ root, current: next, marker };
         base
     }
@@ -250,7 +245,7 @@ exposed impl Arena!['k] {
     forall T where Copy[T], Sized[T].
     fn alloc(@self, @tag: Exclusive!['k], val: T) -> Ref[T, 'k] {
         let { root: a, current: cur, marker: m } = self;
-        let (cur2, target) = unsafe bump_chunk(cur, sizeof[T](), alignof[T]());
+        let (cur2, target) = unsafe Chunk::bump_chunk(cur, sizeof[T](), alignof[T]());
         let target_t = unsafe (target as *T);
         unsafe *target_t = val;
         // `target_t` was just carved out of this arena's own chunk and
@@ -275,7 +270,7 @@ exposed impl Arena!['k] {
     forall T where Copy[T], Sized[T].
     fn alloc_slice(@self, @tag: Exclusive!['k], count: usize, fill: T) -> Slice[T, 'k] {
         let { root: a, current: cur, marker: m } = self;
-        let (cur2, target) = unsafe bump_chunk(cur, checked_mul(count, sizeof[T]()), alignof[T]());
+        let (cur2, target) = unsafe Chunk::bump_chunk(cur, checked_mul(count, sizeof[T]()), alignof[T]());
         let base = unsafe (target as *T);
         var i = 0usize;
         while i < count {
@@ -301,7 +296,7 @@ exposed impl Arena!['k] {
         let { root: a, current: cur, marker: m } = self;
         let u = a.release(tag);
         let u2 = Dispose::dispose(u);
-        unsafe free_chain_after_root_release(cur)
+        unsafe Chunk::free_chain_after_root_release(cur)
     }
 
     /// Bump-allocates `n` raw, uninitialized bytes and returns a bare
@@ -316,11 +311,11 @@ exposed impl Arena!['k] {
     unsafe fn alloc_bytes(@self, n: usize) -> *u8 {
         let { root: a, current: cur, marker: m } = self;
         let { data: d, used: u, cap: c, next: nx } = unsafe *cur;
-        let fits = has_room(u, c, 0usize, n);
+        let fits = Chunk::has_room(u, c, 0usize, n);
         let cur2 = if fits {
             cur
         } else {
-            unsafe new_chunk(n, cur)
+            unsafe Chunk::new_chunk(n, cur)
         };
         let { data: d2, used: u2, cap: c2, next: n2 } = unsafe *cur2;
         let target = unsafe offset(d2, u2);
@@ -553,19 +548,4 @@ fn append_decimal(@cx: C, prefix: Str['k], n: u64) -> Str['k] {
     let text = unsafe Str::from_raw_parts_branded(dest, len, arena.marker);
     cx = Place[C -> R, 'k]::close(tag, arena, rest);
     text
-}
-
-/// Copies `count` bytes from `src` to `dest`, byte by byte (the same loop as
-/// `Buffer!`'s `Write::write_raw`). `alloc_bytes` only reserves room, so its
-/// callers copy with this. Caller: `src[0..count)` is readable,
-/// `dest[0..count)` writable, and the two do not overlap.
-unsafe fn copy_bytes(dest: *u8, src: *u8, count: usize) -> () {
-    var i = 0usize;
-    while i < count {
-        let s = unsafe offset(src, i);
-        let v = unsafe *s;
-        let d = unsafe offset(dest, i);
-        unsafe *d = v;
-        i = i + 1usize;
-    }
 }
