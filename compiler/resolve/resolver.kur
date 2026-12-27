@@ -17,7 +17,7 @@
 
 use std::hash::Seed;
 use package::support::hash::Unkeyed;
-use package::support::base::fail;
+use package::support::base::{counted, fail};
 use std::hash::key_eq;
 use std::collections::arena_vec::ArenaVec;
 use std::collections::arena_map::{ArenaMap, ArenaSet};
@@ -1609,6 +1609,11 @@ fn lookup_key(&cx: Domain!['k], kind: Str['static], home: ModuleId['k], names: A
 forall 'k.
 fn only_core(&cx: Domain!['k]) -> Str['k] {
     Str::from_static(&cx, "only package core names builtins; import them from core")
+}
+
+// The error for a `->` among type arguments that are not a trait's.
+fn arrow_on_non_trait(out: Buffer!) -> Buffer! {
+    out.put("only a trait's type arguments take ->, where its outputs start")
 }
 
 // The error for a type alias written where a value, a constructor or a namespace belongs.
@@ -3304,7 +3309,7 @@ impl Names['k] {
             Some(d) => self.set(@cx, s.path.id, NameRef::Decl.(d)),
             None => (),
         }
-        self.segment_args(@cx, s.path, types);
+        self.segment_args(@cx, s.path, types, false);
         self.field_values(@cx, s.fields, s.pos, types, values);
     }
 
@@ -3361,7 +3366,7 @@ impl Names['k] {
         } else {
             self.variant(@cx, path);
         }
-        self.segment_args(@cx, path, types);
+        self.segment_args(@cx, path, types, false);
         let unit = match case.binders {
             Some(bs) => {
                 var b = 0usize;
@@ -3511,17 +3516,68 @@ impl Names['k] {
         }
     }
 
-    fn segment_args(self, @cx: Domain!['k], p: S::Path['k], types: ArenaVec[Str['k], 'k]) {
+    // The type arguments on a path's segments; only a value's path names a trait, `Trait[A -> B]::f`, whose
+    // arguments take `->`.
+    fn segment_args(self, @cx: Domain!['k], p: S::Path['k], types: ArenaVec[Str['k], 'k], value: bool) {
         var i = 0usize;
         while i < p.segments.len(&cx) {
             self.types(@cx, p.segments.at(&cx, i).args, types);
+            i = i + 1usize;
+        }
+        if p.has_arrow(&cx) && !value {
+            self.r.report(@cx, arrow_on_non_trait(Buffer!::new()), p.pos);
+        }
+    }
+
+    // A `->` among type arguments starts a trait's outputs, so in an expression it is written only on the
+    // trait of `Trait[A -> B]::method`, after the trait's inputs and before all of its outputs. Without one,
+    // the arguments are some of its inputs.
+    fn arrows(self, @cx: Domain!['k], p: S::Path['k]) {
+        let owner = p.segments.len(&cx) as i64 - 2i64;
+        let trait_decl = match self.r.refs.get(&cx, p.id) {
+            Some(r) => match r {
+                TraitMethod(d, _m) => if owner >= 0i64 { Option::Some.(d) } else { Option::None },
+                _ => Option::None,
+            },
+            None => return,
+        };
+        let unit = match trait_decl {
+            Some(d) => {
+                let (inputs, outputs) = match d.node {
+                    Trait(x) => match x.quantifier {
+                        Some(f) => (f.params.len(&cx), f.determined.len(&cx)),
+                        None => (1usize, 0usize),
+                    },
+                    _ => (1usize, 0usize),
+                };
+                let segment = p.segments.at(&cx, owner as usize);
+                let written = segment.args.len(&cx);
+                let after = segment.determined;
+                if after == 0usize && outputs == 0usize && written > inputs {
+                    self.r.report(@cx, Buffer!::new().write(&cx, d.name).put(" accepts at most ").put(counted(inputs, "type argument")).put(", got ").put(written), p.pos);
+                    return;
+                }
+                let wrong = if after > 0usize { written - after != inputs || after != outputs } else { written > inputs };
+                if wrong {
+                    self.r.report(@cx, Buffer!::new().put("trait ").write(&cx, d.name).put(" takes ").put(counted(inputs, "argument")).put(" before -> and ").put(counted(outputs, "argument")).put(" after it"), p.pos);
+                    return;
+                }
+            },
+            None => (),
+        };
+        var i = 0usize;
+        while i < p.segments.len(&cx) {
+            if p.segments.at(&cx, i).determined > 0usize && !(i as i64 == owner && trait_decl.is_some()) {
+                self.r.report(@cx, arrow_on_non_trait(Buffer!::new()), p.pos);
+                return;
+            }
             i = i + 1usize;
         }
     }
 
     fn path(self, @cx: Domain!['k], p: S::Path['k], types: ArenaVec[Str['k], 'k], values: ArenaVec[Str['k], 'k]) {
         let names = p.names(@cx);
-        self.segment_args(@cx, p, types);
+        self.segment_args(@cx, p, types, true);
         let first = names.at(&cx, 0usize);
         if names.len(&cx) == 1usize && values.contains(&cx, first) {
             self.set(@cx, p.id, NameRef::Local.(first));
@@ -3561,6 +3617,7 @@ impl Names['k] {
                 None => (),
             }
         }
+        self.arrows(@cx, p);
     }
 
     // `Name.(args)` constructs a tuple or a variant, which a call `Name(args)` never does.

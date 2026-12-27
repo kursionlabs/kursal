@@ -1263,18 +1263,19 @@ class Parser:
         return (name, self.expr() if self.eat(":") else None)
 
     def expr_path(self) -> S.Path:
-        start, segments = self.pos(), []
+        start, segments, determined = self.pos(), [], []
         while True:
             if self.k not in ("NAME", "self"):
                 self.fail()
             name = self.next().text
-            args: tuple[S.Type, ...] = ()
+            args = S.TypeArgs((), 0)
             if self.eat("["):
-                args = self.type_args().args
+                args = self.type_args()
                 self.expect("]")
-            segments.append((name, args))
+            segments.append((name, args.args))
+            determined.append(args.determined)
             if not self.eat("::"):
-                return S.Path(tuple(segments), start)
+                return S.Path(tuple(segments), start, tuple(determined) if any(determined) else ())
 
     def literal(self) -> S.Lit:
         if self.k not in ("INT", "FLOAT", "BYTE", "STRING", "true", "false"):

@@ -1941,9 +1941,7 @@ class FnInfer:
 
     def trait_call(self, expr: S.Call, callee: S.Path, trait_decl: Decl, method: str) -> C.Type:
         trait = self.sigs.traits[self.sigs.name(trait_decl)]
-        written = self.path_arguments(callee, trait_decl, member=True)
-        if len(written) > len(trait.params):
-            fail(f"{trait.name} accepts at most {counted(len(trait.params), 'type argument')}, got {len(written)}", expr.pos)
+        written = self.path_arguments(callee, trait_decl, member=True)   # never more than its parameters: resolution
         targs = [Meta("brand" if kind == C.BRAND else "type") for kind in trait.param_kinds]
         for t, a in zip(targs, written):
             if not isinstance(a, S.TIgnored):

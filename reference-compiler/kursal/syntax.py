@@ -147,6 +147,7 @@ class FStr(Inferred):
 class Path(ResolvedName, Inferred):
     segments: tuple[tuple[str, tuple[Type, ...]], ...]        # ((name, type args), ...)
     pos: Optional[Position] = None
+    determined: tuple[int, ...] = ()    # per segment: how many trailing type args follow `->`
     # Inference -> lowering: binding ID for a local, or folded value for a constant.
     binder: int = field(init=False, repr=False, compare=False)
     folded: Optional[ConstValue] = field(default=None, init=False, repr=False, compare=False)
