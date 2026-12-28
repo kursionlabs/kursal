@@ -806,6 +806,12 @@ A constant conversion with a float on either side, and constant arithmetic or co
 (see "Pointer-sized integers") it is kept as an operation (`OpConst`, `ConstValue::Op`), and the C
 compiler folds it.
 
+An operator in a constant gives its operands one type. The left operand gives it to the right, but an
+unsuffixed literal takes the other operand's type, on either side: `const C: bool = 1 < 2u8;` and
+`1u8 < 2` are both `u8` comparisons. Two unsuffixed literals compared have no type to take
+(`const C: bool = 1 < 2;` is `an integer constant needs a type`); in arithmetic they take the
+constant's type.
+
 ### Integer arithmetic
 
 An operation on integers is defined for every pair of operands, signed or unsigned: no operand
@@ -1075,7 +1081,10 @@ These are the places where Kursal differs from what one might expect.
   (`premise Timed does not determine its output T from its inputs`). None refers to itself
   (`premise A refers to itself through B`). A use gives every argument and puts the outputs after
   `->` (`Timed takes 2 type arguments, got 1`, `premise Timed takes 1 argument after ->, got 0`), as
-  a premise on a trait with outputs does (`trait Clock takes 1 argument after ->, got 0`).
+  a premise on a trait with outputs does (`trait Clock takes 1 argument after ->, got 0`). Once named
+  premises are expanded and an impl's premises are joined to its method's, a premise written twice
+  counts once; two of one trait with the same inputs must give the same outputs (`premises A[T -> U]
+  and A[T -> V] give the same inputs different outputs`), as no premise makes two types equal.
   `Copy`, `Sized` and `Exposed` may be among the premises, under their own rules: a `Copy[R]` makes
   the argument for `R` a Copy parameter where the named premise is used, which must therefore be a
   bare type parameter (`premise F requires Copy[R]: its argument for R must be a bare, in-scope

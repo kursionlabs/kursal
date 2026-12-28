@@ -69,6 +69,12 @@ VISIBILITY_ERRORS = (
 CONTEXT = "use std::arena::Domain!;\nuse std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::str::Str;\n"
 
 INFERENCES = (
+    # Premises are one list once named ones are expanded and an impl's are joined to its methods': one
+    # written twice counts once, so a call through it is not ambiguous.
+    "forall Self -> R. trait A { fn zz(x: Self) -> R; }\nforall T, U where A[T -> U], A[T -> U]. fn f(x: T) -> U { x.zz() }\nforall T, U where A[T -> U], A[T -> U]. fn g(x: T) -> U { A[T -> U]::zz(x) }\n",
+    "forall Self -> R. trait A { fn zz(x: Self) -> R; }\nforall T -> U. premise P = A[T -> U];\nforall T, U where P[T -> U], A[T -> U]. fn f(x: T) -> U { x.zz() }\n",
+    # A constant's unsuffixed literal takes the other operand's type, on either side.
+    "const C: bool = 1 < 2u8;\nconst D: bool = 1u8 < 2;\nconst E: bool = -1 < 2i8;\nconst F: u32 = 1 + 2;\n",
     # Divergence is a constraint on types, not on what is written: a value of type `!` fits any type,
     # though its type is known only later. A closure's body, a statement, an operand and an argument
     # whose method is found once a later argument fixes the receiver's type; a join of two that diverge;
