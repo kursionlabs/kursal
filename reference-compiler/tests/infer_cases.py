@@ -298,9 +298,22 @@ INFERENCES = (
     "impl C { fn get(self) -> u32 { self.n } fn bump(@self) -> u32 { self.n = self.n + 1u32; self.n } }\n"
     "fn mk() -> C { C.{ n: 1u32 } }\n"
     "fn f() -> u32 { var c = mk(); g(&h()) + g(&(mk()).get()) + g(&mk().get()) + g(&c.@bump()) + g(&c.get()) }\n",
+    # An assignment whose value diverges diverges, as a `let` does, and a block diverges after a statement
+    # that diverges, whatever its tail.
+    "fn f() -> u32 { var x = 1u32; x = return 2u32; }\n"
+    "fn g(b: bool) -> u32 { var x = 0u32; if b { x = return 1u32; } else { x = 2u32; } x }\n"
+    "exposed struct S { n: u32 }\nfn h(s: S) -> u32 { var t = s; t.n = return 3u32; }\n"
+    "fn k() -> u32 { return 2u32; () }\n",
 )
 
 INFER_ERRORS = (
+    # `while` is `()`, whatever its condition; a statement diverges only where its value is `!`, so a
+    # tuple of a value that diverges does not; the tail after a statement that diverges is checked.
+    ("fn f() -> u32 { while true { } }\n", "1:15: type mismatch: () and u32"),
+    ("fn f() -> u32 { let t = (1u32, return 3u32); }\n", "1:15: type mismatch: () and u32"),
+    ("fn f() -> u32 { return 1u32; let y: u32 = true; y }\n", "1:43: type mismatch: bool and u32"),
+    # The block is `!`, so its tail after the `return` takes no expected type: `0` is no u32 here.
+    ("fn f() -> u32 { return 1u32; 0 }\n", "1:30: an integer literal's type is not determined; write a suffix"),
     # A string literal and a for loop need core's Str, Iterate and Option, by their paths in core: a
     # package's own `str` module, or a dependency aliased `std`, supplies nothing.
     ('fn f() -> u32 { let s = "hi"; 0u32 }\n', "1:25: a string literal needs package core in the build"),
