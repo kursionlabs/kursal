@@ -59,10 +59,15 @@ first argument.
 
 **Inference** (`infer.py`) reads one body and the signatures. Unification solves an equality when it
 meets it. Field selection, method lookup and trait selection wait until a type they need has a known
-head, and `solve` runs whatever has become ready until nothing is. Nothing has a default: a `pack`
-whose type is still unknown, what still waits, and an integer literal whose type is still unknown, is
-an error. The waiting is the one fixed point left in the compiler; it never leaves the
-body.
+head, and `solve` runs whatever has become ready until nothing is; so do the shapes a `let exists`,
+a bare label, a case's payload tuple and a `foreach` take apart. Divergence is a constraint on types:
+a value fits where it is used when its type is `!` or is the type expected there, decided once its
+type is known. A join is `!` when all it joins is, and a block when one of its statements is. What
+still waits once the body has been walked is settled in stages: what must be `!` first, then each
+value whose type no waiting lookup will determine, which takes the expected type. Nothing has a
+default: a `pack` whose type is still unknown, what still waits after that, and an integer literal
+whose type is still unknown, is an error. The waiting is the one fixed point left in the compiler;
+it never leaves the body.
 
 **Lowering** (`lower.py`, `placeflow.py`, `promote.py`) reads one inferred body. Each construct
 becomes blocks, SSA values, places and lends by its own rule. Place flow then gives every block its
