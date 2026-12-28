@@ -133,7 +133,7 @@ INFERENCES = (
     'const A: u8 = (-1i32 as u8);\n            const B: i8 = (255u32 as i8);\n            const C: u64 = (-1i8 as u64);\n            fn main() -> i32 {\n                let a = -1i32; let b = 255u32; let c = -1i8;\n                if (a as u8) == A && (b as i8) == B && (c as u64) == C { 7i32 } else { 1i32 }\n            }',
     'const X: bool = (1u8 << 9) == 2u8;\n            const Y: bool = (-8i16 >> 1) == -4i16;\n            const Z: bool = (1u8 << 9) == (2u8 << 0);\n            fn main() -> i32 { if X && Y && Z { 7i32 } else { 1i32 } }\n            ',
     'use std::str::Str;\n            const GREETING: Str[\'static] = "hello";\n            fn main() -> i32 {\n                const LOCAL: Str[\'static] = "hi";\n                (GREETING.len() + LOCAL.len()) as i32\n            }',
-    "forall T, 'k. exposed struct Tagged { witness: core::cap::Brand['k], value: T }\n                    fn main() -> i32 {\n                        let exists 'a. witness = core::cap::fresh();\n                        let tagged = Tagged[u32].{ witness, value: 7u32 };\n                        tagged.value as i32\n                    }",
+    "forall T, 'k. exposed struct Tagged { witness: core::cap::Brand['k], value: T }\n                    fn main() -> i32 {\n                        let exists 'a. witness = core::cap::fresh();\n                        let tagged = Tagged[u32, 'a].{ witness, value: 7u32 };\n                        tagged.value as i32\n                    }",
     'forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 {\n                    let s = S.{ first: 3u32, second: 4u32 };\n                    let (a, b) = Pair.(s.first, s.second);\n                    match E::Item.(a, b) {\n                        E::Item(x, y) => (x + y) as i32, E::Empty => 0i32\n                    }\n                }',
     'forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 {\n                    let s = S[u32, u32].{ first: 3u32, second: 4u32 };\n                    let (a, b) = Pair[u32, u32].(s.first, s.second);\n                    match E[u32, u32]::Item.(a, b) {\n                        E::Item(x, y) => (x + y) as i32, E::Empty => 0i32\n                    }\n                }',
     'forall T -> U where Copy[U]. trait Get { fn get(x: T) -> U; }\n            instance Get[u32 -> i32] { fn get(x: u32) -> i32 { x as i32 } }\n            fn main() -> i32 { Get::get(7u32) }',
@@ -216,7 +216,7 @@ INFERENCES = (
     'fn f() -> i8 { -129 } fn main() -> i32 { 0i32 }',
     'fn f() -> u8 { -1 } fn main() -> i32 { 0i32 }',
     'forall T -> U. trait Convert { fn convert(x: T) -> U; }\n            instance Convert[u32 -> i32] { fn convert(x: u32) -> i32 { x as i32 } }\n            forall T, U where Convert[T -> U]. fn run(x: T) -> U { T::convert(x) }\n            fn main() -> i32 {\n                let a = Convert[u32]::convert(3u32);\n                let b = run(4u32);\n                a + b\n            }',
-    'forall A, B. trait Pairing { fn sum(a: A, b: B) -> u32; }\n    instance Pairing[u32, u32] { fn sum(a: u32, b: u32) -> u32 { a + b } }\nfn main() -> i32 { Pairing[u32]::sum(3u32, 4u32) as i32 }',
+    'forall A, B. trait Pairing { fn sum(a: A, b: B) -> u32; }\n    instance Pairing[u32, u32] { fn sum(a: u32, b: u32) -> u32 { a + b } }\nfn main() -> i32 { Pairing[u32, _]::sum(3u32, 4u32) as i32 }',
     'forall A, B. trait Pairing { fn sum(a: A, b: B) -> u32; }\n    instance Pairing[u32, u32] { fn sum(a: u32, b: u32) -> u32 { a + b } }\nfn main() -> i32 { Pairing[_, u32]::sum(3u32, 4u32) as i32 }',
     "forall 'a. trait Read { fn read(x: core::cap::Brand['a]) -> i32; }\n            forall 'a. instance Read['a] { fn read(x: core::cap::Brand['a]) -> i32 { 7i32 } }\n            fn main() -> i32 {\n                let exists 'a. witness = core::cap::fresh();\n                Read['a]::read(witness)\n            }",
     "forall 'a. trait Read { fn read(x: core::cap::Brand['a]) -> i32; }\n            forall 'a. instance Read['a] { fn read(x: core::cap::Brand['a]) -> i32 { 7i32 } }\n            fn main() -> i32 {\n                let exists 'a. witness = core::cap::fresh();\n                Read[_]::read(witness)\n            }",
@@ -304,6 +304,24 @@ INFERENCES = (
     "fn g(b: bool) -> u32 { var x = 0u32; if b { x = return 1u32; } else { x = 2u32; } x }\n"
     "exposed struct S { n: u32 }\nfn h(s: S) -> u32 { var t = s; t.n = return 3u32; }\n"
     "fn k() -> u32 { return 2u32; () }\n",
+    # An expression path takes no type arguments or all of them, `_` where inference fills one in: a
+    # constructor, a trait's inputs (optionally `->` all its outputs), and a function, whose closure
+    # parameters' environments are never written.
+    "forall T, U. exposed struct S { first: T, second: U }\nforall T, U. exposed tuple Pair(T, U);\n"
+    "forall T, U. exposed enum E { Item(T, U), Empty }\n"
+    "fn f() -> u32 { let s = S[_, u32].{ first: 3u32, second: 4u32 }; let (a, b) = Pair[u32, _].(s.first, s.second); "
+    "match E[_, _]::Item.(a, b) { E::Item(x, y) => x + y, E::Empty => 0u32 } }\n",
+    "forall Self, A -> B. trait Conv { fn conv(a: A) -> B; }\ninstance Conv[u8, u8 -> u32] { fn conv(a: u8) -> u32 { a as u32 } }\n"
+    "fn f() -> u32 { Conv[u8, _]::conv(1u8) + Conv[u8, _ -> u32]::conv(2u8) }\n",
+    "forall A. fn g(k: closure(A) -> u32, a: A) -> u32 { k(a) }\n"
+    "fn f() -> u32 { g[u32](|x: u32| x, 1u32) + g[_](|x: u32| x + 1u32, 2u32) + g(|x: u32| x, 3u32) }\n",
+    # `_` on an impl's type in a method path, and `_` alone, of either kind, stands for an inferred argument.
+    "forall T, U. exposed struct Duo { a: T, b: U }\nforall T, U. impl Duo[T, U] { fn new(a: T, b: U) -> Duo[T, U] { Duo.{ a, b } } }\n"
+    "fn f() -> u32 { let d = Duo[_, u32]::new(1u8, 2u32); d.b }\n",
+    "forall 'k. exposed struct Tag {}\nforall 'b. fn f() -> Tag['b] { Tag[_].{} }\n",
+    # `_` for ownership's and obligation's type argument is as if none were written.
+    "exposed struct Own { o: core::marker::Ownership[u32], b: core::marker::Obligation[u32] }\n"
+    "fn f() -> Own { Own.{ o: core::marker::ownership[_](), b: core::marker::obligation[_]() } }\n",
 )
 
 INFER_ERRORS = (
@@ -314,6 +332,19 @@ INFER_ERRORS = (
     ("fn f() -> u32 { return 1u32; let y: u32 = true; y }\n", "1:43: type mismatch: bool and u32"),
     # The block is `!`, so its tail after the `return` takes no expected type: `0` is no u32 here.
     ("fn f() -> u32 { return 1u32; 0 }\n", "1:30: an integer literal's type is not determined; write a suffix"),
+    # A constructor takes no prefix of its type arguments, and a function's count leaves out the
+    # environments of its closure parameters.
+    ("forall T, U. exposed struct S { first: T, second: U }\nfn f() -> u32 { let s = S[u32].{ first: 3u32, second: 4u32 }; s.first }\n",
+     "2:25: p::S takes 2 type arguments, got 1"),
+    ("forall T, U. exposed enum E { Item(T, U), Empty }\nfn f() -> u32 { let e = E[u32]::Empty; 0u32 }\n",
+     "2:25: p::E takes 2 type arguments, got 1"),
+    ("forall A. fn g(k: closure(A) -> u32, a: A) -> u32 { k(a) }\nfn f() -> u32 { g[u32, u32](|x: u32| x, 1u32) }\n",
+     "2:17: g takes 1 type argument"),
+    # A written argument on an impl's type is the impl's; `'_` is a brand like any other, never inferred.
+    ("forall T, U. exposed struct Duo { a: T, b: U }\nforall T, U. impl Duo[T, U] { fn new(a: T, b: U) -> Duo[T, U] { Duo.{ a, b } } }\n"
+     "fn f() -> u32 { let d = Duo[u16, u32]::new(1u8, 2u32); d.b }\n", "3:25: type mismatch: u8 and u16"),
+    ("forall 'k. exposed struct Tag {}\nforall '_, 'b. fn f() -> Tag['b] { Tag['_].{} }\n",
+     "2:34: brand mismatch: Tag['_] and Tag['b]"),
     # A string literal and a for loop need core's Str, Iterate and Option, by their paths in core: a
     # package's own `str` module, or a dependency aliased `std`, supplies nothing.
     ('fn f() -> u32 { let s = "hi"; 0u32 }\n', "1:25: a string literal needs package core in the build"),
@@ -514,16 +545,16 @@ INFER_ERRORS = (
     ('exposed struct Callable { env: bool, code: fn(u32) -> u32 }\n                    fn code(env: u32) -> u32 { env }\n                    fn main() -> i32 {\n                        let f = Callable.{ env: true, code: code };\n                        (f() as i32)\n                    }', 'type mismatch: bool'),
     ('fn main() -> i32 { const T: u32 = 5u8; 0i32 }', '1:35: const T has type u8, but its declared type is u32'),
     ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { let x = E[u32, u32]::Empty[bool]; 7i32 }', 'type arguments belong'),
-    ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { let x = S[u32, u32, bool].{ first: 3u32, second: 4u32 }; 7i32 }', 'accepts at most'),
-    ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { let x = Pair[u32, u32, bool].(3u32, 4u32); 7i32 }', 'accepts at most'),
-    ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { let x = E[u32, u32, bool]::Item.(3u32, 4u32); 7i32 }', 'accepts at most'),
+    ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { let x = S[u32, u32, bool].{ first: 3u32, second: 4u32 }; 7i32 }', 'type arguments, got'),
+    ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { let x = Pair[u32, u32, bool].(3u32, 4u32); 7i32 }', 'type arguments, got'),
+    ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { let x = E[u32, u32, bool]::Item.(3u32, 4u32); 7i32 }', 'type arguments, got'),
     ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { let x = package[bool]::Plain.{ n: 7u32 }; 7i32 }', 'type arguments belong'),
     ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { let x = package[bool]::Single.(7u32); 7i32 }', 'type arguments belong'),
     ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { var x = package[bool]::Flag::On; 7i32 }', 'type arguments belong'),
     ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nexport package::Flag::On; fn main() -> i32 { var x = package[bool]::On; 7i32 }', 'type arguments belong'),
-    ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { var x = Plain[u32].{ n: 7u32 }; 7i32 }', 'accepts at most'),
-    ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { var x = Single[u32].(7u32); 7i32 }', 'accepts at most'),
-    ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { var x = Flag[u32]::On; 7i32 }', 'accepts at most'),
+    ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { var x = Plain[u32].{ n: 7u32 }; 7i32 }', 'type arguments, got'),
+    ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { var x = Single[u32].(7u32); 7i32 }', 'type arguments, got'),
+    ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { var x = Flag[u32]::On; 7i32 }', 'type arguments, got'),
     ('exposed struct Token! {}\n                forall T. exposed struct Box { value: T }\n                forall T. impl Box[T] {\n                    forall U where Copy[T], Copy[U]. fn drop(self: Box[T], unused: U) -> () { () }\n                }\n                fn main() -> i32 { Box::drop(Box.{ value: Token!.{} }, ()); 7i32 }', 'type argument must'),
     ('forall T. fn bad(x: T) -> () { var x = x; let result = core::mem::enum_variant(@x); () } fn main() -> i32 { 0i32 }', 'enum_variant requires an'),
     ('exposed enum E { A } fn main() -> i32 { let tag = core::mem::enum_variant(@E::A); 0i32 }', 'enum_variant(&place) requires a'),
@@ -531,7 +562,6 @@ INFER_ERRORS = (
     ("fn main() -> i32 {\n                let p = pack 'missing. 7u32;\n                0i32\n            }", 'pack brand missing'),
     ('\nforall T. exposed enum Opt { Some(T), None }\nforall T, E. exposed enum Res { Ok(T), Err(E) }\nexposed struct Cur { pos: u32 }\nimpl Cur {\n    fn bump(@self, by: u32) -> u32 { by }\n    fn get(self) -> u32 { 0u32 }\n}\nforall Self -> Item. trait Next { fn step(@it: Self) -> Opt[Item]; }\ninstance Next[Cur -> u32] { fn step(@it: Cur) -> Opt[u32] { Opt::None } }\nforall T. fn id(x: T) -> T { x }\nforall T where Exposed[T]. fn need(x: T) -> T { x }\nforall T. fn bad(x: T) -> T { need[T](x) }', 'the shape of T is not visible here: write `where Exposed[T]`, or expose its declaration to this module'),
     ('forall T. fn id(x: T) -> T { x }\n    forall T. exposed struct Box { value: T }\n    forall T. impl Box[T] { fn get(self: Box[T]) -> T { self.value } }\nfn main() -> i32 { Box[i32, bool]::get(Box.{ value: 7i32 }) }', 'the impl type'),
-    ('forall T. fn id(x: T) -> T { x }\n    forall T. exposed struct Box { value: T }\n    forall T. impl Box[T] { fn get(self: Box[T]) -> T { self.value } }\nfn main() -> i32 { let f = id[i32]; f[bool](7i32) }', 'explicit type arguments'),
     ('forall T. fn id(x: T) -> T { x }\n    forall T. exposed struct Box { value: T }\n    forall T. impl Box[T] { fn get(self: Box[T]) -> T { self.value } }\nfn main() -> i32 { id[i32, bool](7i32) }', 'id takes 1'),
     ('forall T. fn id(x: T) -> T { x }\n    forall T. exposed struct Box { value: T }\n    forall T. impl Box[T] { fn get(self: Box[T]) -> T { self.value } }\nfn main() -> i32 { package[bool]::id(7i32) }', 'function type arguments'),
     ('forall T. fn id(x: T) -> T { x }\n    forall T. exposed struct Box { value: T }\n    forall T. impl Box[T] { fn get(self: Box[T]) -> T { self.value } }\nexport package::Box::get; fn main() -> i32 { package[i32]::get(Box.{ value: 7i32 }) }', 'method type arguments'),

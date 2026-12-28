@@ -2,6 +2,7 @@
 import unittest
 
 from kursal.infer import InferError
+from kursal.sexpr import KursError
 from tests import test_closure_boundary
 
 
@@ -27,9 +28,11 @@ class FunctionArgumentTests(unittest.TestCase):
         self.reject('package[i32]::get(Box.{ value: 7i32 })', 'export package::Box::get; ')
 
     def test_local_callable_arguments_are_not_ignored(self):
-        self.reject('let f = id[i32]; f[bool](7i32)')
-        self.reject('let f = id[i32]; let g = f[bool]; g(7i32)')
-        self.reject('let f = |x: i32| x; f[bool](7i32)')
+        # Resolution rejects type arguments on a local, whatever its use.
+        for body in ('let f = id[i32]; f[bool](7i32)', 'let f = id[i32]; let g = f[bool]; g(7i32)',
+                     'let f = |x: i32| x; f[bool](7i32)'):
+            with self.subTest(body=body), self.assertRaisesRegex(KursError, 'explicit type arguments on local values'):
+                self.run_source(DECLS + 'fn main() -> i32 { ' + body + ' }', 7)
 
     def test_impl_qualifier_argument_count(self):
         self.reject('Box[i32, bool]::get(Box.{ value: 7i32 })')

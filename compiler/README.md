@@ -1379,6 +1379,12 @@ These are the places where Kursal differs from what one might expect.
   method's path carries the method's own type arguments only, and its impl's go on the type:
   `Box[i32]::get`, `Allocation!::adopt[u8]`, never
   `Box::get[i32]` (`get takes 0 type arguments`).
+- **Type arguments in an expression are none or all.** A function, a constructor and a trait path
+  take no type arguments or every one, `_` standing for one inference fills in: `mk[_, u32](...)`,
+  `Pair[u32, _].(...)`, `Conv[u8, _]::conv(...)`; a trait's are all its inputs, optionally `->` all
+  its outputs (`p::S takes 2 type arguments, got 1`). A function's count leaves out the hidden
+  environments of its closure parameters, which its signature lists apart (`Sig.implicit`). In a
+  type nothing is inferred: every argument is written, and `_` is none.
 - **Instances.** A trait's inputs choose its instance, and its outputs (`forall T -> O.`) follow from
   them, so two instances overlap when their inputs do, whatever their outputs (`overlapping
   instances of Conv: (u32, u64) and (u32, u8)`), and each parameter an output names is in an input or

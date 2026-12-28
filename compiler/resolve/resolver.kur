@@ -3551,6 +3551,17 @@ impl Names['k] {
         }
     }
 
+    // Whether `path` names `decl` from this module.
+    fn names_decl(self, @cx: Domain!['k], path: ArenaVec[Str['k], 'k], decl: Decl['k]) -> bool {
+        match self.r.lookup(@cx, self.home.copy(&cx), path, no_pos()) {
+            Ok(t) => match t {
+                Decl(d) => d.id == decl.id,
+                _ => false,
+            },
+            Err(_e) => false,
+        }
+    }
+
     // The type alias that qualifies the last name of an expression path, `Count::make`, if one does.
     fn alias_qualifier(self, @cx: Domain!['k], names: ArenaVec[Str['k], 'k]) -> Option[Decl['k]] {
         if names.len(&cx) < 2usize {
@@ -3579,13 +3590,15 @@ impl Names['k] {
     }
 
     // A `->` among type arguments starts a trait's outputs, so in an expression it is written only on the
-    // trait of `Trait[A -> B]::method`, after the trait's inputs and before all of its outputs. Without one,
-    // the arguments are some of its inputs.
+    // trait of `Trait[A -> B]::method`, after all of the trait's inputs and before all of its outputs.
+    // Without one, the arguments are none or all of its inputs.
     fn arrows(self, @cx: Domain!['k], p: S::Path['k]) {
         let owner = p.segments.len(&cx) as i64 - 2i64;
         let trait_decl = match self.r.refs.get(&cx, p.id) {
             Some(r) => match r {
-                TraitMethod(d, _m) => if owner >= 0i64 { Option::Some.(d) } else { Option::None },
+                // Counted only on the trait's own name: arguments on a namespace, `package[A]::method`, are
+                // inference's to reject.
+                TraitMethod(d, _m) => if owner >= 0i64 && self.names_decl(@cx, p.names(@cx).slice(@cx, 0usize, owner as usize + 1usize), d) { Option::Some.(d) } else { Option::None },
                 _ => Option::None,
             },
             None => return,
@@ -3602,11 +3615,11 @@ impl Names['k] {
                 let segment = p.segments.at(&cx, owner as usize);
                 let written = segment.args.len(&cx);
                 let after = segment.determined;
-                if after == 0usize && outputs == 0usize && written > inputs {
-                    self.r.report(@cx, Buffer!::new().write(&cx, d.name).put(" accepts at most ").put(counted(inputs, "type argument")).put(", got ").put(written), p.pos);
+                if after == 0usize && outputs == 0usize && written != 0usize && written != inputs {
+                    self.r.report(@cx, Buffer!::new().write(&cx, d.name).put(" takes ").put(counted(inputs, "type argument")).put(", got ").put(written), p.pos);
                     return;
                 }
-                let wrong = if after > 0usize { written - after != inputs || after != outputs } else { written > inputs };
+                let wrong = if after > 0usize { written - after != inputs || after != outputs } else { written != 0usize && written != inputs };
                 if wrong {
                     self.r.report(@cx, Buffer!::new().put("trait ").write(&cx, d.name).put(" takes ").put(counted(inputs, "argument")).put(" before -> and ").put(counted(outputs, "argument")).put(" after it"), p.pos);
                     return;
@@ -3630,6 +3643,10 @@ impl Names['k] {
         let first = names.at(&cx, 0usize);
         if names.len(&cx) == 1usize && values.contains(&cx, first) {
             self.set(@cx, p.id, NameRef::Local.(first));
+            // Whatever the local's use, a value, a place or a lent closure called.
+            if !p.segments.at(&cx, 0usize).args.is_empty(&cx) {
+                self.r.report(@cx, Buffer!::new().put("explicit type arguments on local values are not supported; specialize the named function before binding"), p.pos);
+            }
         } else if names.len(&cx) == 2usize && is_prim(@cx, first) {
             match self.r.attached_to(@cx, first, names.at(&cx, 1usize), self.home.copy(&cx)) {
                 Ok(t) => match t {

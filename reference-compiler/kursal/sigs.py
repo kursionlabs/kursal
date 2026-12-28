@@ -108,7 +108,7 @@ class Sig:
     """A callable's core signature."""
     name: str              # its core name
     decl: Optional[Decl]           # the Decl, or None for an instance method
-    params: tuple[C.Param, ...]          # forall Params, implicit closure environments included
+    params: tuple[C.Param, ...]          # forall Params, then the `implicit` closure environments
     premises: tuple[C.Premise, ...]
     pnames: tuple[str, ...]          # parameter names
     ptypes: tuple[C.Type, ...]
@@ -117,6 +117,7 @@ class Sig:
     unsafe: bool = False
     module: Optional[C.ModuleId] = None
     shared: frozenset[int] = frozenset()      # indices of `&` parameters, lent shared
+    implicit: int = 0    # how many of `params`, the last, are environments of closure parameters, never written
 
 
 @dataclass
@@ -765,7 +766,7 @@ class Signatures:
         return Sig(name, decl if isinstance(decl, Decl) else None,
                    outer + params + implicit, outer_premises + premises, tuple(pnames), tuple(ptypes),
                    frozenset(places), ret, node.unsafe if isinstance(node, S.Fn) else True,
-                   decl.module if isinstance(decl, Decl) else None, frozenset(shared))
+                   decl.module if isinstance(decl, Decl) else None, frozenset(shared), len(implicit))
 
     def trait(self, decl: Decl) -> C.Trait:
         node = decl.node

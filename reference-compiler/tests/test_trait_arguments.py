@@ -2,6 +2,7 @@
 import unittest
 
 from kursal.infer import InferError
+from kursal.sexpr import KursError
 from tests import test_closure_boundary
 
 
@@ -17,8 +18,11 @@ class TraitArgumentTests(unittest.TestCase):
         with self.assertRaisesRegex(InferError, 'type arguments'):
             self.run_source(DECLS + prefix + 'fn main() -> i32 { (' + expression + ') as i32 }', 7)
 
-    def test_excess_trait_arguments(self):
-        self.reject('Pairing[u32, u32, bool]::sum(3u32, 4u32)')
+    def test_excess_and_partial_trait_arguments(self):
+        # Resolution counts a trait's arguments: none or all of its inputs.
+        for args in ('[u32, u32, bool]', '[u32]'):
+            with self.subTest(args=args), self.assertRaisesRegex(KursError, 'Pairing takes 2 type arguments'):
+                self.run_source(DECLS + 'fn main() -> i32 { Pairing' + args + '::sum(3u32, 4u32) as i32 }', 7)
 
     def test_method_segment_arguments_are_rejected(self):
         self.reject('Pairing[u32, u32]::sum[bool](3u32, 4u32)')
@@ -37,15 +41,15 @@ class TraitArgumentTests(unittest.TestCase):
                                 'fn add(a: T, b: T) -> u32 { ' + call + ' } '
                                 'fn main() -> i32 { add(3u32, 4u32) as i32 }', 7)
 
-    def test_omitted_partial_full_and_placeholder_arguments(self):
-        for args in ('', '[u32]', '[u32, u32]', '[_, u32]', '[u32, _]'):
+    def test_omitted_full_and_placeholder_arguments(self):
+        for args in ('', '[u32, u32]', '[_, u32]', '[u32, _]', '[_, _]'):
             with self.subTest(args=args):
                 self.run_source(DECLS + 'fn main() -> i32 { Pairing' + args + '::sum(3u32, 4u32) as i32 }', 7)
 
     def test_aliases_and_imported_methods_infer_arguments(self):
         self.run_source(DECLS + '''use package::Pairing as P;
             use package::Pairing::sum;
-            fn main() -> i32 { (P[u32]::sum(1u32, 2u32) + sum(2u32, 2u32)) as i32 }''', 7)
+            fn main() -> i32 { (P[u32, _]::sum(1u32, 2u32) + sum(2u32, 2u32)) as i32 }''', 7)
 
     def test_determined_arguments_and_premise_dispatch(self):
         self.run_source('''forall T -> U. trait Convert { fn convert(x: T) -> U; }

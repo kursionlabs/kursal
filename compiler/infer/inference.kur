@@ -2980,9 +2980,6 @@ impl Body['k] {
         let unit = match r {
             Some(r) => match r {
                 Local(name) => {
-                    if has_args(&cx, p) {
-                        self.fails(&cx, "explicit type arguments on local values are not supported; specialize the named function before binding", p.pos);
-                    }
                     let local = match self.lookup(@cx, name, p.pos) {
                         Some(l) => l,
                         None => self.fail(&cx, Buffer!::new().put("unknown local ").write(&cx, name), p.pos),
@@ -3061,26 +3058,19 @@ impl Body['k] {
             None => 0usize,
         };
         if !own.is_empty(&cx) {
-            let explicit: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
-            var i = 0usize;
-            while i < sig.params.len(&cx) {
-                if !sig.params.at(&cx, i).name.text().starts_with(&cx, Str::from_static(&cx, "Env#")) {
-                    explicit.push(@cx, sig.params.at(&cx, i));
-                }
-                i = i + 1usize;
-            }
-            // The function's own parameters only: an impl's are written on its type, `Type[A]::f`.
+            // The function's own parameters only: an impl's are written on its type, `Type[A]::f`, and the
+            // environments of its closure parameters, last, are never written.
+            let explicit = sig.params.slice(@cx, 0usize, sig.params.len(&cx) - sig.implicit);
             let split = if impl_params < explicit.len(&cx) { impl_params } else { explicit.len(&cx) };
             let params = explicit.skip(@cx, split);
             if params.len(&cx) != own.len(&cx) {
                 self.fail(&cx, Buffer!::new().write(&cx, segments.at(&cx, count - 1usize).name).put(" takes ").put(counted(params.len(&cx), "type argument")), path.pos);
             }
-            i = 0usize;
+            var i = 0usize;
             while i < params.len(&cx) {
                 let a = own.at(&cx, i);
                 let skipped = match a {
                     Ignored(_at) => true,
-                    Brand(b) => b.is(&cx, "'_"),
                     _ => false,
                 };
                 if !skipped && sub.contains(&cx, params.at(&cx, i).name) {
@@ -3116,13 +3106,23 @@ impl Body['k] {
                     if written.len(&cx) != args.len(&cx) {
                         self.fail(&cx, Buffer!::new().put("the impl type qualifier takes ").put(counted(args.len(&cx), "type argument")), path.pos);
                     }
-                    let given: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
+                    // Each argument written, `_` where inference fills one in.
+                    let instantiated = match subst(@cx, self.table(&cx), target, sub, self.inf.copy(&cx).counter).kind(&cx) {
+                        Named(_n, targs) => targs,
+                        _ => self.fails(&cx, "internal error: an impl target instantiated is no named type", path.pos),
+                    };
                     var i = 0usize;
                     while i < written.len(&cx) {
-                        given.push(@cx, self.core_type(@cx, written.at(&cx, i)));
+                        let a = written.at(&cx, i);
+                        let skipped = match a {
+                            Ignored(_at) => true,
+                            _ => false,
+                        };
+                        if !skipped {
+                            self.unify_at(@cx, instantiated.at(&cx, i), self.core_type(@cx, a), path.pos);
+                        }
                         i = i + 1usize;
                     }
-                    self.unify_at(@cx, subst(@cx, self.table(&cx), target, sub, self.inf.copy(&cx).counter), self.table(&cx).named(@cx, name, given), path.pos);
                 },
                 None => (),
             };
@@ -3148,7 +3148,6 @@ impl Body['k] {
             let a = written.at(&cx, i);
             let skipped = match a {
                 Ignored(_at) => true,
-                Brand(n) => n.is(&cx, "'_"),
                 _ => false,
             };
             if !skipped {
@@ -3215,13 +3214,21 @@ impl Body['k] {
     fn construct(self, @cx: Domain!['k], pos: Pos, decl: Decl['k], written: ArenaVec[S::Type['k], 'k]) -> (TypeDecl['k], ArenaMap[Name['k], Type['k], Unkeyed, 'k], Type['k]) {
         let td = self.inf.copy(&cx).sigs.types.at(&cx, self.inf.copy(&cx).sigs.name(@cx, decl));
         self.require_visible_shape(@cx, self.table(&cx).named(@cx, td.name, ArenaVec::new(@cx)), pos);
-        if written.len(&cx) > td.params.len(&cx) {
-            self.fail(&cx, Buffer!::new().write(&cx, td.name.text()).put(" accepts at most ").put(counted(td.params.len(&cx), "type argument")).put(", got ").put(written.len(&cx)), pos);
+        // None or all, `_` where inference fills one in.
+        if !written.is_empty(&cx) && written.len(&cx) != td.params.len(&cx) {
+            self.fail(&cx, Buffer!::new().write(&cx, td.name.text()).put(" takes ").put(counted(td.params.len(&cx), "type argument")).put(", got ").put(written.len(&cx)), pos);
         }
         let sub = self.instantiate_at(@cx, td.params, surface(@cx, ArenaVec::new(@cx), ArenaVec::one(@cx, td.name), ArenaMap::new(@cx)).name(&cx, td.name.text()), pos);
         var i = 0usize;
         while i < written.len(&cx) {
-            self.unify_at(@cx, sub.at(&cx, td.params.at(&cx, i).name), self.core_type(@cx, written.at(&cx, i)), pos);
+            let a = written.at(&cx, i);
+            let skipped = match a {
+                Ignored(_at) => true,
+                _ => false,
+            };
+            if !skipped {
+                self.unify_at(@cx, sub.at(&cx, td.params.at(&cx, i).name), self.core_type(@cx, a), pos);
+            }
             i = i + 1usize;
         }
         self.require_parameter_kinds(@cx, td.params, sub, pos);
@@ -4544,7 +4551,14 @@ impl Body['k] {
         } else if name.is(&cx, "trap") {
             self.table(&cx).never(@cx)
         } else if marker {
-            let inner = if targs.is_empty(&cx) {
+            // `_` is as if none were written.
+            let written = if targs.is_empty(&cx) { false } else {
+                match targs.at(&cx, 0usize) {
+                    Ignored(_at) => false,
+                    _ => true,
+                }
+            };
+            let inner = if !written {
                 let meta = new_meta(@cx, self.table(&cx));
                 self.unwritten.push(@cx, (meta, Buffer!::new().put("type argument T of ").write(&cx, name).put("; write ").write(&cx, name).put("[T]()").save(@cx), c.pos));
                 meta

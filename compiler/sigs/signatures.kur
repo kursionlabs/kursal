@@ -69,7 +69,7 @@ exposed struct Sig {
     name: Name['k],
     // the Decl, or none for an instance or trait method
     decl: Option[Decl['k]],
-    // forall Params, implicit closure environments included
+    // forall Params, then the `implicit` closure environments
     params: ArenaVec[Param['k], 'k],
     premises: ArenaVec[Premise['k], 'k],
     // parameter names
@@ -82,6 +82,8 @@ exposed struct Sig {
     home: Option[ModuleId['k]],
     // indices of `&` parameters, lent shared, ascending
     shared: ArenaVec[usize, 'k],
+    // how many of `params`, the last, are environments of closure parameters, never written
+    implicit: usize,
 }
 
 // An instance header before its method bodies have been lowered to core functions.
@@ -2044,12 +2046,13 @@ exposed(package) impl Signatures['k] {
             },
         };
         let all = outer.concat(@cx, params).concat(@cx, implicit);
+        let implicit_count = implicit.len(&cx);
         let home = match decl {
             Some(d) => Option::Some.(d.home),
             None => Option::None,
         };
         Result::Ok.(Sig.{ name: core_name, decl, params: all, premises: outer_premises.concat(@cx, premises), pnames, ptypes, places, ret,
-                          is_unsafe: node.is_unsafe, home, shared })
+                          is_unsafe: node.is_unsafe, home, shared, implicit: implicit_count })
     }
 
     fn trait_decl(self, @cx: Domain!['k], decl: Decl['k]) -> Result[C::Trait['k], SigError['k]] {
@@ -2121,7 +2124,7 @@ exposed(package) impl Signatures['k] {
             let own = own_forall(@cx, m, params)?;
             let sig = self.signature(@cx, Option::None, fn_header(m), params, premises, Option::Some.(scope), Option::Some.(self.table.intern(@cx, m.name)))?;
             methods.push(@cx, Sig.{ name: sig.name, decl: sig.decl, params: sig.params, premises: sig.premises, pnames: sig.pnames,
-                               ptypes: sig.ptypes, places: sig.places, ret: sig.ret, is_unsafe: sig.is_unsafe, home: Option::Some.(home), shared: sig.shared });
+                               ptypes: sig.ptypes, places: sig.places, ret: sig.ret, is_unsafe: sig.is_unsafe, home: Option::Some.(home), shared: sig.shared, implicit: sig.implicit });
             i = i + 1usize;
         }
         let inst = InstanceSig.{ trait_name: self.name(@cx, trait_decl), params, premises, head: arguments, methods, home, pos: item.pos,
