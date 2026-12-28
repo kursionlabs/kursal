@@ -52,7 +52,7 @@ class CastTypingTests(unittest.TestCase):
         self.run_source('''fn main() -> i32 {
             let pair = (7u32, 9u32);
             let rebuilt = unsafe (pair as (i32, i32));
-            if unsafe (true as u32) == 1u32 { rebuilt.0 } else { 0i32 }
+            if unsafe (true as u8) == 1u8 { rebuilt.0 } else { 0i32 }
         }''', 7)
 
     def test_a_type_reaching_itself_is_cast(self):
