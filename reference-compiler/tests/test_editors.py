@@ -57,6 +57,8 @@ ACCEPTED = (
     "fn f(@cx: C, s: Str['k]) -> Buffer! { Buffer!::new().writef_with(&cx, f\"{s}: {1u32}\") }",
     "fn f() -> u32 { g(&x, &x.f, &(p.0).1, x.&m(), &7u32, &\"text\", &(h(x)), &(a + 1u32), &(x.&m())) }",
     "fn f() -> u32 { let n = x.@m(@y, &z).n() + (p.0).1.&k() + s.0.f.@m()?; match @x { _ => b.@g(@|@n| n) } }",
+    "fn f(_: u32, &_: u8) { let (x) = g(); let ((a, b)) = h(); let g = |_| 1u32; for _ in @it { } foreach _ of p { () } }",
+    "forall T, U,. fn f(x: T) {} forall T where Copy[T],. fn g(x: T) -> u32 { let a = k(&h(x), &x.m()); match n { -5 => a, _ => 0u32 } }",
 )
 
 # Forms of the surface syntax that Kursal does not have: a struct literal without `.`, a place written on
@@ -67,7 +69,8 @@ ACCEPTED = (
 # first, a closure type with no environment outside a parameter, a `return` as a block's tail, a type
 # alias without `=` or `;` or with brackets after its name, a named premise without `;` or with a
 # premise that has no arguments, a keyword used as a name, the old `&mut` for `@` and `let mut` for
-# `var`, and a lend on the dot that no method call follows.
+# `var`, a lend on the dot that no method call follows, a variant case with empty parentheses, and a
+# minus before a byte literal in a case.
 REJECTED = (
     "fn f() { while c { break } }",
     "fn f() { let continue = 1u32; }",
@@ -81,7 +84,6 @@ REJECTED = (
     "fn f(g: fn(@u32) -> u32) {}",
     "forall T => fn f(x: T) {}",
     "fn f(g: forall 'k. fn(Brand['k]) -> u32) {}",
-    "fn f() { let (x) = g(); }",
     "fn f() -> u32 { match x { _ => 1u32, A => 2u32 } }",
     "fn f() -> u32 { Foo !::new() }",
     "fn f!() {}",
@@ -98,7 +100,8 @@ REJECTED = (
     "fn f(x: u32, self) {}",
     "fn f() { let g: closure() -> u32 = h; }",
     "fn f() -> u32 { return 1u32 }",
-    "fn f() { let g = |_| 1u32; }",
+    "fn f() -> u32 { match x { F::A() => 1u32, _ => 0u32 } }",
+    "fn f() -> u32 { match x { -b'a' => 1u32, _ => 0u32 } }",
     "fn f() { let type = 1u32; }",
     "type P: u32;",
     "type P = u32",

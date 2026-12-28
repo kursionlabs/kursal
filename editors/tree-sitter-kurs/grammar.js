@@ -71,8 +71,9 @@ module.exports = grammar({
 
     identifier: _ => NAME,
 
-    // `/` joins a compare-exchange's two orderings: `relaxed/relaxed`.
-    operator: _ => choice('=', '->', '=>', '..=', '|', '*', '&', '!', '_', '/'),
+    // `/` joins a compare-exchange's two orderings: `relaxed/relaxed`; `@` marks a parameter lent
+    // exclusively, `fn f(@x: T)`, as `&` one lent shared.
+    operator: _ => choice('=', '->', '=>', '..=', '|', '*', '&', '@', '!', '_', '/'),
 
     comment: _ => token(seq('//', /[^\n]*/)),
   },

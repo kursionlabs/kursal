@@ -100,6 +100,7 @@ module.exports = grammar({
         repeat(seq(',', field('determined', $._forall_parameter))),
       )),
       optional(seq('where', $.premise, repeat(seq(',', $.premise)))),
+      optional(','),
       '.',
     ),
 
@@ -242,10 +243,10 @@ module.exports = grammar({
       ')',
     ),
 
-    // `x: T`, or a place: `&x: T` (shared) or `@x: T` (exclusive).
+    // `x: T`, or a place: `&x: T` (shared) or `@x: T` (exclusive); `_` binds no name.
     parameter: $ => seq(
       optional(field('place', $.lend)),
-      field('name', $.identifier),
+      field('name', choice($.identifier, $.wildcard_pattern)),
       ':',
       field('type', $._parameter_type),
     ),
@@ -447,11 +448,15 @@ module.exports = grammar({
       $.self,
       $.wildcard_pattern,
       $.tuple_pattern,
+      $.parenthesized_pattern,
       $.array_pattern,
       $.struct_pattern,
     ),
 
     wildcard_pattern: _ => '_',
+
+    // `(p)` is `p`: parentheses group a pattern as they group an expression.
+    parenthesized_pattern: $ => seq('(', field('pattern', $._pattern), ')'),
 
     // `()` or `(a, ...)`: a tuple of one element is `(a,)`.
     tuple_pattern: $ => seq(
@@ -510,7 +515,7 @@ module.exports = grammar({
 
     for_expression: $ => seq(
       'for',
-      field('name', $.identifier),
+      field('name', choice($.identifier, $.wildcard_pattern)),
       'in',
       field('iterator', $._operator_expression),
       field('body', $.block),
@@ -519,7 +524,7 @@ module.exports = grammar({
     // `foreach x of s { ... }`, or `foreach x: X of s { ... }`, naming each component's type `X`.
     foreach_expression: $ => seq(
       'foreach',
-      field('name', $.identifier),
+      field('name', choice($.identifier, $.wildcard_pattern)),
       optional(seq(':', field('binder', $.identifier))),
       'of',
       field('source', $._operator_expression),
@@ -548,10 +553,11 @@ module.exports = grammar({
 
     _case: $ => choice($.variant_case, $.value_case),
 
-    // `Variant` or `Enum::Variant`, or either with `(a, _)` binding the payload.
+    // `Variant` or `Enum::Variant`, or either with `(a, _)` binding the payload; one without a payload
+    // takes no parentheses.
     variant_case: $ => seq(
       field('variant', $.path_expression),
-      optional(seq('(', commaSep(field('binding', choice($.identifier, $.wildcard_pattern))), ')')),
+      optional(seq('(', commaSep1(field('binding', choice($.identifier, $.wildcard_pattern))), ')')),
     ),
 
     // `5`, `-5`, `b'a'`, or an inclusive range `b'0'..=b'9'`.
@@ -559,7 +565,8 @@ module.exports = grammar({
 
     _case_value: $ => choice($.integer_literal, $.byte_literal, $.negative_literal),
 
-    negative_literal: $ => seq('-', choice($.integer_literal, $.byte_literal)),
+    // A minus takes a number only, never a byte literal.
+    negative_literal: $ => seq('-', $.integer_literal),
 
     // `|x, &y: T| body` or `|| body`; with a return type the body is a block.
     closure_expression: $ => prec(PREC.closure, seq(
@@ -572,7 +579,7 @@ module.exports = grammar({
 
     closure_parameter: $ => seq(
       optional(field('place', $.lend)),
-      field('name', $.identifier),
+      field('name', choice($.identifier, $.wildcard_pattern)),
       optional(seq(':', field('type', $._parameter_type))),
     ),
 
