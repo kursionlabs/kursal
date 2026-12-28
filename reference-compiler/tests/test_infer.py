@@ -229,7 +229,7 @@ class MethodVisibilityTests(unittest.TestCase):
         root = tree({"a/kur.toml": manifest("a", ("b",)),
                      "a/lib.kur": "use b::Next;\nfn f(x: u32) -> u32 { x.twice() }\n",
                      "b/kur.toml": manifest("b", ("c",)), "b/lib.kur": "use c::Next;\nexport Next;\n",
-                     "c/kur.toml": manifest("c"), "c/lib.kur": NEXT})
+                     "c/kur.toml": manifest("c"), "c/lib.kur": NEXT + "export Next;\n"})
         resolver = resolve(root / "a")
         infer(resolver, signatures(resolver))
         # `b` declares the trait; `c` depends on `b` and declares a blanket impl that `b` cannot see.

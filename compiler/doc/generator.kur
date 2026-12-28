@@ -491,6 +491,14 @@ fn item_name(&cx: Domain!['k], it: S::Item['k]) -> Str['k] {
     }
 }
 
+// Whether an item of module `home` is part of its package's API: a package root's own declaration is
+// only when the root exports it.
+forall 'k.
+fn public_item(&cx: Domain!['k], g: Gen['k], home: ModuleId['k], it: S::Item['k]) -> bool {
+    let name = item_name(&cx, it);
+    !home.path.is_empty(&cx) || name.is_empty() || g.r.scopes.at(&cx, home).exports.contains(&cx, name)
+}
+
 forall 'k.
 fn member_name(member: S::Member['k]) -> Str['k] {
     match member {
@@ -865,7 +873,9 @@ fn module_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: 
     var si = 0usize;
     while si < scope.items.len(&cx) {
         let it = scope.items.at(&cx, si);
-        shown.push(@cx, (it, home, item_name(&cx, it)));
+        if public_item(&cx, g, home, it) {
+            shown.push(@cx, (it, home, item_name(&cx, it)));
+        }
         si = si + 1usize;
     }
     let exports = scope.exports.keys(@cx);
@@ -883,7 +893,7 @@ fn module_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: 
                     None => (),
                 },
                 // a member of an impl not exposed to every package is no part of the public API
-                Decl(d) => if d.exposure.is_some() { () } else if is_adopted(&cx, g, d) {
+                Decl(d) => if d.exposure.is_some() || key_eq(&cx, &d.home, &home) { () } else if is_adopted(&cx, g, d) {
                     match item_of(d.node) {
                         Some(item) => shown.push(@cx, (item, d.home, name)),
                         None => (),
@@ -1110,6 +1120,10 @@ fn search_index(@cx: Domain!['k], g: Gen['k]) -> Buffer! {
         var j = 0usize;
         while j < scope.items.len(&cx) {
             let it = scope.items.at(&cx, j);
+            if !public_item(&cx, g, home, it) {
+                j = j + 1usize;
+                continue;
+            }
             match it {
                 Struct(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "struct"), d.name, d.name, d.pos, Option::None); },
                 Enum(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "enum"), d.name, d.name, d.pos, Option::None); },

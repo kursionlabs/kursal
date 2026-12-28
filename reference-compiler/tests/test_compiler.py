@@ -779,6 +779,12 @@ fn first(a: T, b: U) -> T {
 /// Things with a size that copy.
 forall T.
 premise Measured = Measure[T], Copy[T];
+
+export Point;
+export Measure;
+export LIMIT;
+export first;
+export Measured;
 """
 
 
@@ -879,7 +885,7 @@ const LIMIT: u32 = 3u32;
 """,
     "holder/tools.kur": "//! Tools for holders.\nuse package::inner;\nexport inner::LIMIT;\n",
     "user/kur.toml": manifest("user", ("holder",)),
-    "user/lib.kur": "//! Uses holders.\nuse holder::Thing;\n\n/// Twice a thing's number.\nfn twice(t: Thing) -> u32 {\n    t.number() * 2u32\n}\n",
+    "user/lib.kur": "//! Uses holders.\nuse holder::Thing;\n\n/// Twice a thing's number.\nfn twice(t: Thing) -> u32 {\n    t.number() * 2u32\n}\nexport twice;\n",
 }
 
 
@@ -932,6 +938,20 @@ fn single(
     n: i32
 ) -> i32 { n }
 fn extra() -> i32 { 8i32 }
+export three;
+export take;
+export one;
+export two;
+export keep;
+export Point;
+export first;
+export hold;
+export same;
+export after;
+export get;
+export Row;
+export single;
+export extra;
 """,
     "pair/left.kur": "/// The left item.\nexposed struct Item {\n    x: u32,\n}\n\n/// Makes a left item.\nfn make() -> Item {\n    Item.{ x: 1u32 }\n}\n",
     "pair/right.kur": "/// The right item.\nexposed struct Item {\n    y: u64,\n}\n\n/// Makes a right item.\nfn make() -> Item {\n    Item.{ y: 2u64 }\n}\n",
@@ -1097,6 +1117,10 @@ SHAPES = {
 }
 
 
+# The library's root with a declaration of its own that it does not export.
+TOP = "use package::shapes;\nexport shapes;\nfn top() -> u32 { 1u32 }\n"
+
+
 # a trait with two inputs and an output
 CONV = "forall Self, A -> B. trait Conv { fn conv(a: A) -> B; }\n"
 
@@ -1116,8 +1140,8 @@ def by_name(name: str, deps: tuple[str, ...] = (), roots: tuple[str, ...] = ()) 
 
 
 # Packages whose dependencies are found by name: `util` and `helper` in vendor/, another `util` in local/.
-ROOTS = {"vendor/util/kur.toml": by_name("util", ("helper",)), "vendor/util/lib.kur": "fn u() -> u32 { helper::h() }\n",
-         "vendor/helper/kur.toml": by_name("helper", ("core",)), "vendor/helper/lib.kur": "fn h() -> u32 { 1u32 }\n",
+ROOTS = {"vendor/util/kur.toml": by_name("util", ("helper",)), "vendor/util/lib.kur": "export u;\nfn u() -> u32 { helper::h() }\n",
+         "vendor/helper/kur.toml": by_name("helper", ("core",)), "vendor/helper/lib.kur": "export h;\nfn h() -> u32 { 1u32 }\n",
          "local/util/kur.toml": by_name("util"), "local/util/lib.kur": "",
          "misnamed/x/kur.toml": by_name("y"), "misnamed/x/lib.kur": ""}
 
@@ -1134,16 +1158,16 @@ def trusting(name: str, deps: tuple[str, ...] = (), trusts: tuple[str, ...] = ()
 TRUSTED = {"app/kur.toml": trusting("app", ("fast", "plain"), ("fast",)),
            "app/lib.kur": "fn f() -> i32 { fast::f() + plain::g() }\n",
            "fast/kur.toml": trusting("fast", ("comp",), ("comp",)),
-           "fast/lib.kur": "fn f() -> i32 { unsafe comp::h() }\n",
+           "fast/lib.kur": "fn f() -> i32 { unsafe comp::h() }\nexport f;\n",
            "comp/kur.toml": trusting("comp"),
-           "comp/lib.kur": "extern \"C\" fn abs(x: i32) -> i32;\nunsafe fn h() -> i32 { unsafe abs(-1i32) }\n",
+           "comp/lib.kur": "extern \"C\" fn abs(x: i32) -> i32;\nunsafe fn h() -> i32 { unsafe abs(-1i32) }\nexport h;\n",
            "plain/kur.toml": trusting("plain"),
-           "plain/lib.kur": "// unsafe and extern in a comment\nfn g() -> i32 { let s = \"unsafe extern\"; 1i32 }\n"}
+           "plain/lib.kur": "// unsafe and extern in a comment\nfn g() -> i32 { let s = \"unsafe extern\"; 1i32 }\nexport g;\n"}
 
 
 def plain(source: str, extra: str = "") -> dict[str, str]:
-    """TRUSTED with `plain`'s lib.kur `source`, and `extra` in its `[package]` table."""
-    return {**TRUSTED, "plain/lib.kur": source, "plain/kur.toml": trusting("plain", extra=extra)}
+    """TRUSTED with `plain`'s lib.kur `source`, which declares `g`, and `extra` in its `[package]` table."""
+    return {**TRUSTED, "plain/lib.kur": source + "export g;\n", "plain/kur.toml": trusting("plain", extra=extra)}
 
 
 # Builds and what resolving them gives: None when accepted, else a part of the error.
@@ -1200,7 +1224,7 @@ TRUST_CASES: tuple[tuple[dict[str, str], str, Optional[str]], ...] = (
     (plain("fn g() -> i32 { 1i32 }\n", 'trusted="no"\n'), "app", "manifest trusted must be true or false"),
     # A dependency's name is one a path can write, so the manifest line an error suggests needs no quotes.
     ({**TRUSTED, "app/kur.toml": trusting("app", ("fast", "plain"), ("fast",))
-      + '[dependencies."leaf.v1"]\npath="../plain"\n', "plain/lib.kur": "fn g() -> i32 { 1i32 }\n"}, "app",
+      + '[dependencies."leaf.v1"]\npath="../plain"\n', "plain/lib.kur": "fn g() -> i32 { 1i32 }\nexport g;\n"}, "app",
      'dependency leaf.v1 cannot be named in a path'),
     # `toml` is installed beside the toolchain but is not part of it, and needs no trust.
     ({"app/kur.toml": by_name("app", ("std", "toml")), "app/lib.kur": ""}, "app", None),
@@ -1217,6 +1241,15 @@ def reference_trust(path: Path) -> str:
 
 # Packages that resolution rejects: their files, by path, and the path to resolve.
 RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
+    # A root declaration is in scope only in the root, and the root's child modules only there too.
+    (app("fn g() -> u32 { 1u32 }\n", {"app/a.kur": "fn f() -> u32 { g() }\n"}), "app"),
+    (app("", {"app/a.kur": "fn f() -> u32 { b::g() }\n", "app/b.kur": "fn g() -> u32 { 1u32 }\n"}), "app"),
+    # Another package sees a root declaration only when the root exports it: by path, import or glob.
+    (app("fn f() -> u32 { lib::top() }\n", {"lib/lib.kur": TOP}), "app"),
+    (app("use lib::top;\n", {"lib/lib.kur": TOP}), "app"),
+    (app("use lib::*;\nfn f() -> u32 { top() }\n", {"lib/lib.kur": TOP}), "app"),
+    # Only the root exports its own declarations.
+    (app("", {"app/a.kur": "export g;\nfn g() -> u32 { 1u32 }\n"}), "app"),
     (app("use nothing::*;\nfn f() -> u32 { g() }\n"), "app"),
     (app("fn f() -> u32 { nothing() }\n"), "app"),
     (app("use lib::shapes::Nothing;\n"), "app"),
@@ -1415,6 +1448,14 @@ RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
 
 # Packages that resolution accepts, spelled in other ways than the repository's.
 RESOLVED: tuple[tuple[dict[str, str], str], ...] = (
+    # A module names its own child modules; another module names a root declaration through `package`,
+    # and its glob is not shadowed by one; another package names a root declaration the root exports.
+    (app("", {"app/a.kur": "fn f() -> u32 { c::g() }\n", "app/a/c.kur": "fn g() -> u32 { 1u32 }\n"}), "app"),
+    (app("fn g() -> u32 { 1u32 }\n", {"app/a.kur": "use package::g;\nfn f() -> u32 { g() + package::g() }\n",
+                                       "app/m.kur": "use package::n::*;\nfn f() -> u32 { g() }\n",
+                                       "app/n.kur": "fn g() -> u32 { 2u32 }\n"}), "app"),
+    (app("fn f() -> u32 { lib::top() }\nuse lib::top;\n",
+         {"lib/lib.kur": TOP.replace("fn top", "export top;\nfn top")}), "app"),
     # a trait's arguments in an expression: none, all of its inputs, or all of them `->` all of its outputs
     (app(CONV + "fn f() -> u32 { Conv[u8, u8 -> u32]::conv(1u8) + Conv[u8, u8]::conv(1u8) + Conv::conv(1u8) }\n"), "app"),
     # a method named through a type alias, imported or written with its module's path
@@ -1425,8 +1466,8 @@ RESOLVED: tuple[tuple[dict[str, str], str], ...] = (
     # a root that is not there, and one listed twice, find nothing more
     ({**ROOTS, "app/kur.toml": by_name("app", ("util",), ("../none", "../vendor", "../vendor/")), "app/lib.kur": ""}, "app"),
     # packages that depend on each other, and one that depends on itself
-    ({"a/kur.toml": manifest("a", ("b",)), "a/lib.kur": "fn f() -> u32 { b::g() }\n",
-      "b/kur.toml": manifest("b", ("a",)), "b/lib.kur": "fn g() -> u32 { 1u32 }\nfn h() -> u32 { a::f() }\n"}, "a"),
+    ({"a/kur.toml": manifest("a", ("b",)), "a/lib.kur": "export f;\nfn f() -> u32 { b::g() }\n",
+      "b/kur.toml": manifest("b", ("a",)), "b/lib.kur": "export g;\nfn g() -> u32 { 1u32 }\nfn h() -> u32 { a::f() }\n"}, "a"),
     ({"a/kur.toml": manifest("a", ("a",)), "a/lib.kur": "fn f() -> u32 { a::g() }\nfn g() -> u32 { 1u32 }\n"}, "a"),
     (app("use lib::shapes::*;\nfn f(a: u32) -> Point { make(a) }\n",
          {"app/kur.toml": "# app\n[package]\n'name' = 'app'   # literal\nsource_root = \"\"\"\n.\"\"\"\n"
@@ -3511,8 +3552,8 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
         files = {**TRUSTED, "app/kur.toml": trusting("app", ("fast", "plain"), ("fast",), 'kind="executable"\nentry="main"\n'),
                  "app/lib.kur": "fn main() -> i32 { plain::g() }\n",
                  "plain/kur.toml": trusting("plain", ("fast",)),
-                 "plain/lib.kur": "fn g() -> i32 { fast::f() - fast::f() }\n",
-                 "fast/lib.kur": "#[inline(always)]\nfn f() -> i32 { unsafe comp::h() }\n"}
+                 "plain/lib.kur": "fn g() -> i32 { fast::f() - fast::f() }\nexport g;\n",
+                 "fast/lib.kur": "#[inline(always)]\nfn f() -> i32 { unsafe comp::h() }\nexport f;\n"}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             for rel, text in files.items():
@@ -3698,7 +3739,8 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
 
     def test_doc_leaves_out_members_of_impls_not_exposed_everywhere(self):
         """The pages show an impl block's members only when it is `exposed`: a bare block's and an
-        `exposed(scope)` block's are no part of the public API, on the type's page or in the search."""
+        `exposed(scope)` block's are no part of the public API, on the type's page or in the search; nor
+        is a declaration of the package root that the root does not export."""
         hidden = ("impl Point {\n    /// Kept to the module.\n    fn secret(self) -> u32 {\n        self.x\n    }\n"
                   "    const HIDDEN: u32 = 1u32;\n}\n\n"
                   "exposed(package) impl Point {\n    /// Kept to the package.\n    fn inside(self) -> u32 {\n"
@@ -3707,14 +3749,15 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
             package, src = Path(directory) / "gizmo", Path(directory) / "site"
             package.mkdir()
             (package / "kur.toml").write_text(manifest("gizmo"))
-            (package / "lib.kur").write_text(DOC_PACKAGE.replace("/// Things with a size.", hidden + "/// Things with a size.", 1))
+            (package / "lib.kur").write_text(DOC_PACKAGE.replace("/// Things with a size.", hidden + "/// Things with a size.", 1)
+                                             + "/// Kept to the package root.\nfn helper() -> u32 { 0u32 }\n")
             result = self.run_compiler("doc", str(package), "-o", str(src))
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
             point = page_body(src / "gizmo/struct.Point.md")
             search = (src / "search-index.json").read_text()
             index = page_body(src / "gizmo/index.md")
         self.assertIn("sum", point)
-        for name in ("secret", "HIDDEN", "inside", "Kept to the", "RENAMED"):
+        for name in ("secret", "HIDDEN", "inside", "Kept to the", "RENAMED", "helper"):
             self.assertNotIn(name, point, name)
             self.assertNotIn(name, search, name)
             self.assertNotIn(name, index, name)
@@ -3749,6 +3792,10 @@ fn keep(t: T) -> T {
 fn noted() -> u32 {
     2u32
 }
+
+export slow;
+export keep;
+export noted;
 """,
             })
             result = self.run_compiler("doc", str(package), "-o", str(src))
@@ -4166,11 +4213,13 @@ fn noted() -> u32 {
         package: structs that hold each other by value are an infinite layout, constants that refer to each
         other are rejected, and a private module stays private. Constants that only refer across are fine."""
         cases = (
-            ("struct A { b: y::B }\n", "struct B { a: x::A }\n", "x/lib.kur:1:8: type x::A: infinite by-value layout"),
-            ("const P: u32 = y::Q + 1u32;\n", "const Q: u32 = x::P;\n", "x/lib.kur:1:1: const P depends on itself"),
+            ("struct A { b: y::B }\nexport A;\n", "struct B { a: x::A }\nexport B;\n",
+             "x/lib.kur:1:8: type x::A: infinite by-value layout"),
+            ("const P: u32 = y::Q + 1u32;\nexport P;\n", "const Q: u32 = x::P;\nexport Q;\n",
+             "x/lib.kur:1:1: const P depends on itself"),
             ("use package::hidden;\n", "fn peek() -> u32 { x::hidden::secret() }\n",
              "y/lib.kur:1:20: unknown or private member hidden of x"),
-            ("const P: u32 = y::Q + 1u32;\nconst R: u32 = 3u32;\n", "const Q: u32 = x::R * 2u32;\n", ""),
+            ("const P: u32 = y::Q + 1u32;\nconst R: u32 = 3u32;\nexport R;\n", "const Q: u32 = x::R * 2u32;\nexport Q;\n", ""),
         )
         for x, y, message in cases:
             with self.subTest(message=message), tempfile.TemporaryDirectory() as directory:

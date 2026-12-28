@@ -123,7 +123,7 @@ class SourceTests(unittest.TestCase):
 
     def test_an_import_hint_names_no_trait_of_a_hidden_blanket_impl(self):
         blanket = ("forall Self.\ntrait Show { fn show(x: Self) -> u32; }\ninstance Show[u32] { fn show(x: u32) -> u32 { x } }\n"
-                   "export Show;\nforall I where Show[I].\nimpl I { fn twice(self) -> u32 { 0u32 } }\n")
+                   "forall I where Show[I].\nimpl I { fn twice(self) -> u32 { 0u32 } }\n")
         with self.assertRaises(KursError) as raised:
             package({"lib/blanket.kur": blanket, "app/lib.kur": "fn f() -> u32 { 1u32.twice() }\n",
                      "lib/lib.kur": "use package::shapes;\nuse package::blanket;\nexport shapes;\nexport blanket;\n"})
