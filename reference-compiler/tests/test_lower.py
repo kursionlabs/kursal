@@ -534,10 +534,9 @@ CHECKSUMS = {
 }
 
 
-def write(directory, files, core=False):
-    """A test package of `files`; it depends on `core` when asked to or when a file names it."""
-    core = core or any("core::" in text for text in files.values())
-    (directory / "kur.toml").write_text(MANIFEST + (CORE if core else ""))
+def write(directory, files):
+    """A test executable of `files`; as every executable, it depends on `core`."""
+    (directory / "kur.toml").write_text(MANIFEST + CORE)
     for name, text in files.items():
         (directory / name).write_text(text)
 

@@ -1427,7 +1427,7 @@ RESOLVED: tuple[tuple[dict[str, str], str], ...] = (
          "    let p = mk(a); let n = p.x; let q = Point::get(p); let s = Show::show(n);\n"
          "    match Shape::Empty { Shape::Dot(d) => d, _ => Point.{ x: T::size } }\n}\n",
          {"app/kur.toml": manifest("app").replace('"', "'") + "kind = \"executable\"\nentry = \"package::run::main\"\n"
-                          "[dependencies.lib]\npath = '../lib'\n",
+                          f"[dependencies.lib]\npath = '../lib'\n[dependencies.core]\npath = '{LIB / 'core'}'\n",
           "app/run.kur": "fn main() -> i32 { 0i32 }\n"}), "app"),
     # Every reference to a linear type spells its `!`, and so does an alias of it.
     (app("use package::a::{L!, E! as F!};\nfn f(l: L!) -> L! { let { x } = l; L!::make(x) }\n"
@@ -2485,7 +2485,7 @@ class CompilerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "demo"
             files = {
-                "kur.toml": '[package]\nname="demo"\nkind="executable"\nentry="main"\nsource_root="."\n',
+                "kur.toml": '[package]\nname="demo"\nkind="executable"\nentry="main"\nsource_root="."\n[dependencies.core]\n',
                 "lib.kur": f"use package::{a}::{b}x::first;\nuse package::{a}::{b}y::second;\n"
                            "fn main() -> i32 { first() + second() }\n",
                 f"{a}/lib.kur": f"export package::{a}::{b}x;\nexport package::{a}::{b}y;\n",
@@ -3026,7 +3026,7 @@ fn main() -> i32 {
             app.mkdir()
             dep.mkdir()
             (app / "kur.toml").write_text('[package]\nname="app"\nsource_root="."\nkind="executable"\n'
-                                          'entry="main"\n[dependencies.dep]\npath="../dep"\ntrusted=true\n')
+                                          'entry="main"\n[dependencies.core]\n[dependencies.dep]\npath="../dep"\ntrusted=true\n')
             (app / "lib.kur").write_text('extern "C" fn native_cos(x: f64) -> f64;\n'
                                          'fn main() -> i32 { if unsafe native_cos(0.0f64) == 1.0f64 { 0i32 } else { 1i32 } }\n')
             (dep / "kur.toml").write_text('[package]\nname="dep"\nsource_root="."\n'
@@ -3188,6 +3188,59 @@ fn main() -> i32 {
             self.assertEqual(sum(want.startswith("error:") for want in expected), len(ENTRIES) - 8)
             for path, want, got in zip(paths, expected, self.run_batches("build", paths)):
                 with self.subTest(source=(path / "lib.kur").read_text()):
+                    self.assertEqual(got, want)
+
+    def test_every_executable_entry_matches_reference(self):
+        """An executable needs core, since its entry's result is an exit status through core's ExitStatus,
+        whatever its type, in the build (a dependency's need not name it); and every executable's entry is
+        checked, a dependency's too: `kursal build` writes the reference's C, or fails with its error."""
+        tool = "fn main() -> {} {{ {} }}\n"
+        lent = "fn main(&run: closure() -> i32) -> i32 { run() }\n"
+        cases = (
+            ({"app/kur.toml": manifest("app", entry="main"), "app/lib.kur": "fn main() -> i32 { 0i32 }\n"},
+             "an entry needs package core in the build"),
+            ({"app/kur.toml": manifest("app", entry="main"), "app/lib.kur": "fn main() { }\n"},
+             "an entry needs package core in the build"),
+            ({"app/kur.toml": manifest("app", ("core", "tool"), entry="main"), "app/lib.kur": "fn main() -> i32 { 0i32 }\n",
+              "tool/kur.toml": manifest("tool", ("core",), entry="main"), "tool/lib.kur": tool.format("u32", "0u32")},
+             "the entry tool::main returns u32, for which no instance of core::process::ExitStatus holds"),
+            ({"app/kur.toml": manifest("app", ("core", "tool"), entry="main"), "app/lib.kur": "fn main() -> i32 { 0i32 }\n",
+              "tool/kur.toml": manifest("tool", ("core",), entry="start"), "tool/lib.kur": tool.format("i32", "0i32")},
+             "start"),
+            ({"app/kur.toml": manifest("app", ("core", "tool"), entry="main"), "app/lib.kur": "fn main() -> i32 { 0i32 }\n",
+              "tool/kur.toml": manifest("tool", entry="main"), "tool/lib.kur": tool.format("i32", "0i32")},
+             None),
+            ({"app/kur.toml": manifest("app", ("core", "tool"), entry="main"), "app/lib.kur": "fn main() -> i32 { 0i32 }\n",
+              "tool/kur.toml": manifest("tool", ("core",), entry="main"), "tool/lib.kur": tool.format("()", "")},
+             None),
+            # An entry taking a lent closure, lowered only as specializations, the root's or a dependency's.
+            ({"app/kur.toml": manifest("app", ("core",), entry="main"), "app/lib.kur": lent},
+             "the entry app::main must be safe, not generic and without premises"),
+            ({"app/kur.toml": manifest("app", ("core", "tool"), entry="main"), "app/lib.kur": "fn main() -> i32 { 0i32 }\n",
+              "tool/kur.toml": manifest("tool", ("core",), entry="main"), "tool/lib.kur": lent},
+             "the entry tool::main must be safe, not generic and without premises"),
+            # `package` alone, the package itself, names no entry.
+            ({"app/kur.toml": manifest("app", ("core", "tool"), entry="main"), "app/lib.kur": "fn main() -> i32 { 0i32 }\n",
+              "tool/kur.toml": manifest("tool", ("core",), entry="package"), "tool/lib.kur": tool.format("i32", "0i32")},
+             "tool/kur.toml: manifest entry names no function"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for index, (files, _) in enumerate(cases):
+                root = Path(directory) / f"exe{index}"
+                for name, text in files.items():
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_text(text)
+                paths.append(root / "app")
+            expected = [in_deep_thread(lambda: reference_entry(path)) for path in paths]
+            for (_, fragment), want in zip(cases, expected):
+                if fragment is None:
+                    self.assertFalse(want.startswith("error:"), want)
+                else:
+                    self.assertTrue(want.startswith("error:"), want[:200])
+                    self.assertIn(fragment, want)
+            for path, want, got in zip(paths, expected, self.run_batches("build", paths)):
+                with self.subTest(path=path.parent.name):
                     self.assertEqual(got, want)
 
     def test_zero_size_instantiations_match_reference(self):
@@ -4037,7 +4090,7 @@ fn noted() -> u32 {
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             for name, text in (("p/kur.toml", '[package]\nname="p"\nsource_root="."\nkind="executable"\n'
-                                              'entry="package::server::run::main"\n'),
+                                              'entry="package::server::run::main"\n[dependencies.core]\n'),
                                ("p/lib.kur", ""), ("p/server.kur", "fn main() -> i32 { 7i32 }\n"),
                                ("p/server/run.kur", "fn main() -> i32 { 19i32 }\n"),
                                ("right/kur.toml", '[package]\nname="right"\nsource_root="."\n'), ("right/lib.kur", ""),

@@ -2,7 +2,8 @@
 // wrapped in one whose signature the back end writes C's `main` for, `fn() -> i32` or
 // `fn(usize, *(*u8)) -> i32`. It translates `entry.py`, whose docstring states the rule: the wrapper
 // makes the `A` through `core::process::FromArgs`, calls the entry, and makes the `R` the exit status
-// through `core::process::ExitStatus`; an `i32` is the status itself and `()` is 0. It is ordinary
+// through `core::process::ExitStatus`, whatever `R` is, so an executable needs package core. Every
+// executable's entry has a wrapper, a dependency's too; C's `main` enters the root package's. It is ordinary
 // KURS, checked with the program; an entry whose types no instance's head matches, its premises' heads
 // as well and its premises of built-in traits holding, is rejected here, by the entry's name.
 use package::support::hash::Unkeyed;
@@ -16,9 +17,9 @@ use std::collections::arena_map::ArenaMap;
 use package::kurs::core::{Binding, Block, Fun, Inline, Instance, Instr, ModuleId, Name, Op, Operand, Program, Tables, Terminator, Type, operands};
 use package::kurs::core as C;
 use package::kurs::readable::type_text;
-use package::resolve::resolver::Resolver;
+use package::resolve::resolver::{Resolver, named_pos};
 use package::sigs::signatures::Signatures;
-use package::types::ops::{Fresh, Types, equal, subst};
+use package::types::ops::{Fresh, Types, subst};
 use package::check::checker::sealed;
 use package::infer::inference::is_copy_kind;
 use package::types::unify::{ground, match_head};
@@ -137,34 +138,47 @@ fn premises_matchable(@cx: Domain!['k], types: Types['k], home: Option[ModuleId[
     true
 }
 
-// The function C's `main` enters for the program of `r` (`LoweredProgram.entry`): its entry's wrapper,
-// or the entry itself where it was not lowered as a function of its own (one taking lent closures),
-// for the back end to reject; none for a library.
+// The function C's `main` enters for the program of `r` (`LoweredProgram.entry`): its entry's wrapper;
+// none for a library.
 forall 'k.
-fn entry_of(@cx: Domain!['k], table: Tables['k], r: Resolver['k], sigs: Signatures['k], program: Program['k]) -> Option[Name['k]] {
+fn entry_of(@cx: Domain!['k], table: Tables['k], r: Resolver['k], sigs: Signatures['k]) -> Option[Name['k]] {
     match r.packages.at(&cx, 0usize).entry_decl.copy(&cx) {
         Some(decl) => {
             let name = sigs.name(@cx, decl);
-            let wrapper = table.intern(@cx, Buffer!::new().write(&cx, name.text()).put(SUFFIX).save(@cx));
-            Option::Some.(if program.funs.contains(&cx, wrapper) { wrapper } else { name })
+            Option::Some.(table.intern(@cx, Buffer!::new().write(&cx, name.text()).put(SUFFIX).save(@cx)))
         },
         None => Option::None,
     }
 }
 
-// Adds to `program` the function C's `main` enters for the entry of `r`, if it has one lowered as a
-// function of its own.
+// The error for an entry of a shape no wrapper takes, one taking lent closures among them, which
+// lowering makes no function of its own (`entry.not_an_entry`).
+forall 'k.
+fn not_an_entry(@cx: Domain!['k], name: Name['k]) -> Buffer! {
+    Buffer!::new().writef_with(&cx, f"the entry {name} must be safe, not generic and without premises, and take nothing or one argument by value")
+}
+
+// Adds to `program` the wrapper of every executable's entry in `r` lowered as a function of its own,
+// checked with the program.
 forall 'k.
 fn wrap_entry(@cx: Domain!['k], table: Tables['k], r: Resolver['k], sigs: Signatures['k], program: Program['k], counter: Fresh['k]) {
-    let unit = match r.packages.at(&cx, 0usize).entry_decl.copy(&cx) {
-        Some(decl) => {
-            let name = sigs.name(@cx, decl);
-            if program.funs.contains(&cx, name) {
+    var i = 0usize;
+    while i < r.packages.len(&cx) {
+        let unit = match r.packages.at(&cx, i).entry_decl.copy(&cx) {
+            Some(decl) => {
+                let name = sigs.name(@cx, decl);
+                if !program.funs.contains(&cx, name) {
+                    // one taking lent closures, lowered only as specializations
+                    let pos = named_pos(decl.node);
+                    r.locate(@cx, decl.home, pos);
+                    r.fail(&cx, not_an_entry(@cx, name), pos);
+                }
                 add_entry(@cx, table, r, program, name, counter);
-            }
-        },
-        None => (),
-    };
+            },
+            None => (),
+        };
+        i = i + 1usize;
+    }
 }
 
 // Adds to `program` the function C's `main` enters for its entry `name`.
@@ -176,7 +190,7 @@ fn add_entry(@cx: Domain!['k], table: Tables['k], r: Resolver['k], program: Prog
             Some(home) => r.locate(@cx, home, fun.pos),
             None => (),
         };
-        r.fail(&cx, Buffer!::new().writef_with(&cx, f"the entry {name} must be safe, not generic and without premises, and take nothing or one argument by value"), fun.pos);
+        r.fail(&cx, not_an_entry(@cx, name), fun.pos);
     }
     let types = Types::new(@cx, table, program, counter);
     let from_args = table.intern(@cx, canonical(@cx, Str::from_static(&cx, "FromArgs")));
@@ -184,9 +198,7 @@ fn add_entry(@cx: Domain!['k], table: Tables['k], r: Resolver['k], program: Prog
     if !fun.ptypes.is_empty(&cx) {
         require(@cx, r, program, types, fun, from_args, fun.ptypes.at(&cx, 0usize), "takes", counter);
     }
-    if !equal(@cx, fun.ret, table.primitive(@cx, "i32")) && !equal(@cx, fun.ret, table.unit(@cx)) {
-        require(@cx, r, program, types, fun, exit_status, fun.ret, "returns", counter);
-    }
+    require(@cx, r, program, types, fun, exit_status, fun.ret, "returns", counter);
     let i32 = table.primitive(@cx, "i32");
     let params: ArenaVec[Binding['k], 'k] = ArenaVec::new(@cx);
     let instrs: ArenaVec[Instr['k], 'k] = ArenaVec::new(@cx);
@@ -203,18 +215,12 @@ fn add_entry(@cx: Domain!['k], table: Tables['k], r: Resolver['k], program: Prog
         call_args.push(@cx, table.name(@cx, "%args"));
     }
     instrs.push(@cx, instr(@cx, table, "%result", Op::Call, call_args, Option::None, ArenaVec::new(@cx), Option::None, false, fun));
-    var status = table.name(@cx, "%status");
-    if equal(@cx, fun.ret, i32) {
-        status = table.name(@cx, "%result");
-    } else if equal(@cx, fun.ret, table.unit(@cx)) {
-        instrs.push(@cx, instr(@cx, table, "%status", Op::Const, ArenaVec::new(@cx), Option::Some.(i32), ArenaVec::new(@cx), Option::Some.(Str::from_static(&cx, "0")), false, fun));
-    } else {
-        let args = ArenaVec::new(@cx);
-        args.push(@cx, exit_status);
-        args.push(@cx, table.name(@cx, "exit_status"));
-        args.push(@cx, table.name(@cx, "%result"));
-        instrs.push(@cx, instr(@cx, table, "%status", Op::TraitCall, args, Option::None, ArenaVec::one(@cx, fun.ret), Option::None, false, fun));
-    }
+    let args = ArenaVec::new(@cx);
+    args.push(@cx, exit_status);
+    args.push(@cx, table.name(@cx, "exit_status"));
+    args.push(@cx, table.name(@cx, "%result"));
+    instrs.push(@cx, instr(@cx, table, "%status", Op::TraitCall, args, Option::None, ArenaVec::one(@cx, fun.ret), Option::None, false, fun));
+    let status = table.name(@cx, "%status");
     let ptypes: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
     var p = 0usize;
     while p < params.len(&cx) {

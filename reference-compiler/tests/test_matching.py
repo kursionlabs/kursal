@@ -172,7 +172,7 @@ forall T. instance Test[fn() -> T] { fn run(self: fn() -> T) -> u32 { 7u32 } }
 fn value() -> u32 { 3u32 }
 fn main() -> i32 { value.run() as i32 }
 """
-        root = tree({"p/kur.toml": manifest("p", entry="package::main"), "p/lib.kur": source})
+        root = tree({"p/kur.toml": manifest("p", ("core",), entry="package::main"), "p/lib.kur": source})
         resolver = resolve(root / "p")
         sigs = signatures(resolver)
         infer(resolver, sigs)

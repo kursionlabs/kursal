@@ -28,7 +28,7 @@ fn unit_arm(n: u32) -> u32 {
 
 class TrapTests(unittest.TestCase):
     def build(self, source: str, directory: Path):
-        write(directory, {"lib.kur": source}, core=True)
+        write(directory, {"lib.kur": source})
         resolver = resolve(directory)
         sigs = signatures(resolver)
         program = lower(resolver, sigs)

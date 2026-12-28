@@ -420,6 +420,8 @@ def load(path: str | Path, enforce: bool = True) -> list[Package]:
                 # `package::` before the path, as code may write it, is the package itself.
                 written = _string(info, manifest, "entry").split("::")
                 package.entry = tuple(written[1:] if written[0] == "package" else written)
+                if not package.entry:
+                    fail(f"{manifest}: manifest entry names no function")
             elif "entry" in info:
                 fail(f"{manifest}: manifest entry is only for kind \"executable\"")
             _strings(packages_table, manifest, "roots")
@@ -1619,6 +1621,7 @@ def resolve(path: str | Path) -> Resolver:
     """The resolved package graph rooted at `path`, which starts a compilation (`core.new_compilation`)."""
     new_compilation()
     resolver = Resolver(load(path))
+    # Every executable's entry, a dependency's too; its result is an exit status through core's ExitStatus.
     for package in resolver.packages:
         if package.entry:
             try:
@@ -1626,7 +1629,7 @@ def resolve(path: str | Path) -> Resolver:
                 if not isinstance(target, Decl) or target.kind != "fn" or target.module.package != package.id:
                     fail("an executable's entry must be a function of its own package")
                 package.entry_decl = target
+                resolver.lang("ExitStatus")
             except ResolveError as error:
                 resolver.report(error, ModuleId(package.id), file=package.manifest)
-        break
     return Names(resolver).run()

@@ -101,7 +101,7 @@ class AtomicPremiseTests(unittest.TestCase):
     def check(self, source: str) -> None:
         with tempfile.TemporaryDirectory(prefix="kursal-atomic-premise-") as base:
             directory = Path(base)
-            write(directory, {"lib.kur": source + "\nfn main() -> i32 { 0i32 }\n"}, core=True)
+            write(directory, {"lib.kur": source + "\nfn main() -> i32 { 0i32 }\n"})
             resolver = resolve(directory)
             check_program(lower(resolver, signatures(resolver)))
 
