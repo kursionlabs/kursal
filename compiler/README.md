@@ -1112,8 +1112,13 @@ These are the places where Kursal differs from what one might expect.
   (declared there, imported by name or glob, or re-exported to it), and the methods of blanket impls
   (`forall I where Iterate[I -> T]. impl I`) whose bounding traits are visible there and whose
   package is the caller's or one it depends on, directly or not. Import the trait (`use std::iter::Iterate;`)
-  to call its methods with a dot; two visible traits sharing a method name make such calls ambiguous,
-  and are called as `Trait::method(x)`, which works whether or not the trait is imported. Calling
+  to call its methods with a dot. A visible trait is a candidate only where it may hold of the
+  receiver, judged by heads alone, without solving: a premise of it, a declared instance or a
+  blanket one has a first argument whose head the receiver's may match (`p.zz()` on a `Pt` finds the
+  trait with an instance for `Pt` beside another trait with a `zz` and no such instance). So a new
+  instance in the trait's or the type's package can make a call ambiguous. Two candidate traits
+  sharing a method name make such calls ambiguous, and are called as `Trait::method(x)`, which works
+  whether or not the trait is imported. Calling
   the standard library's iterator adapters (`range(0, n).map(...)`) needs `core` as a direct
   dependency and `Iterate` imported.
 - **No indexing operator.** `a[i]` is not an expression; `[` after a name starts type arguments. Use
