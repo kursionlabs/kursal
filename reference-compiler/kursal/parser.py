@@ -40,6 +40,10 @@ SCAN = re.compile(r"""
  |(?P<OP>\#\[|\.\.=|\.\{|\.\(|\.\.|::|->|=>|==|!=|<=|>=|<<|>>|\|\||&&|[-+*/%&|^!<>=.,;:()\[\]{}?@])
 """, re.VERBOSE)
 
+# The tokens that are numbers, which end where a name could not continue them.
+NUMBERS = frozenset(("INT", "FLOAT", "TUPLE_INDEX"))
+NAME_CHAR = re.compile("[A-Za-z0-9_]")
+
 
 def digits_value(digits: str, base: int) -> int:
     """The value of `digits` in `base`, or 2^64 for any past 64 bits. Past 64 significant digits no base's value
@@ -122,6 +126,9 @@ class Lexer:
             if kind == "ws":
                 continue
             word = m.group()
+            if kind in NUMBERS and self.i < len(text) and NAME_CHAR.fullmatch(text[self.i]):
+                line, col = self.loc(start)      # `1u32as`, `123abc`, `0x1g`: no name continues a number
+                raise KursError(f"{self.filename}:{line}:{col}: a literal ends where a name may not continue it")
             if kind == "FSTRING_START":
                 out.append(self.tok(kind, word, start, self.i))
                 self.fstring(out)
