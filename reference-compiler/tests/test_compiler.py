@@ -1797,6 +1797,12 @@ SYNTAX_ERRORS = (
     # A minus is part of an integer or a float literal, never of a byte literal.
     "fn f() -> u8 { -b'a' }\n",
     "fn f(x: u8) -> u32 { match x { -b'a' => 1u32, _ => 0u32 } }\n",
+    # A number ends at a word boundary: no name continues it.
+    "fn f() -> u8 { 1u32as u8 }\n",
+    "fn f() -> u32 { 123abc }\n",
+    "fn f() -> u32 { 0x1g }\n",
+    "fn f() -> f32 { 1.5f32x }\n",
+    "fn f(p: (u32, u32)) -> u32 { p.0a }\n",
 )
 
 KURS_ERRORS = (
