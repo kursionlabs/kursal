@@ -94,7 +94,8 @@ class ClosureBoundaryTests(unittest.TestCase):
             let result = invoke(|@x: u32| { x = x + increment; x }, @n);
             ((result + n) as i32)
         }''', 14)
-        lifted = [f for name, f in program.funs.items() if '#closure' in name]
+        # The test package's own, not the closures of core it depends on.
+        lifted = [f for name, f in program.funs.items() if name.startswith('t::') and '#closure' in name]
         self.assertEqual(len(lifted), 1)
         self.assertEqual(lifted[0].places, frozenset({1}))
 
