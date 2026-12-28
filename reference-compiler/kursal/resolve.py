@@ -1508,6 +1508,10 @@ class Names:
         self.segment_args(expr, types, value=True)
         if len(names) == 1 and names[0] in values:
             expr.ref = ("local", names[0])
+            # Whatever the local's use, a value, a place or a lent closure called.
+            if expr.segments[0][1]:
+                with self.reporting():
+                    fail("explicit type arguments on local values are not supported; specialize the named function before binding", expr.pos)
         elif len(names) == 2 and names[0] in PRIMS:
             with self.reporting():
                 expr.ref = ("decl", self.r.attached_to(names[0], names[1], self.module, expr.pos))
@@ -1535,23 +1539,33 @@ class Names:
 
     def arrows(self, expr: S.Path) -> None:
         """A `->` among type arguments starts a trait's outputs, so in an expression it is written only on the
-        trait of `Trait[A -> B]::method`, after the trait's inputs and before all of its outputs. Without one,
-        the arguments are some of its inputs."""
+        trait of `Trait[A -> B]::method`, after all of the trait's inputs and before all of its outputs. Without
+        one, the arguments are none or all of its inputs."""
         ref, owner = expr.ref, len(expr.segments) - 2
-        if isinstance(ref, tuple) and ref[0] == "trait_method" and owner >= 0:
-            trait = ref[1]
+        # Counted only on the trait's own name: arguments on a namespace, `package[A]::method`, are inference's
+        # to reject.
+        trait = ref[1] if isinstance(ref, tuple) and ref[0] == "trait_method" and owner >= 0 else None
+        on_trait = isinstance(trait, Decl) and self.names_decl(expr.names[:owner + 1], trait)
+        if isinstance(trait, Decl) and on_trait:
             forall = trait.node.forall
             inputs, outputs = (len(forall.params), len(forall.determined)) if forall else (1, 0)
             written = len(expr.segments[owner][1])
             after = expr.determined[owner] if expr.determined else 0
-            if not after and not outputs and written > inputs:
-                fail(f"{trait.name} accepts at most {counted(inputs, 'type argument')}, got {written}", expr.pos)
-            if (written - after != inputs or after != outputs) if after else written > inputs:
+            if not after and not outputs and written and written != inputs:
+                fail(f"{trait.name} takes {counted(inputs, 'type argument')}, got {written}", expr.pos)
+            if (written - after != inputs or after != outputs) if after else written and written != inputs:
                 fail(f"trait {trait.name} takes {counted(inputs, 'argument')} before -> and "
                      f"{counted(outputs, 'argument')} after it", expr.pos)
         for index, after in enumerate(expr.determined):
-            if after and not (index == owner and isinstance(ref, tuple) and ref[0] == "trait_method"):
+            if after and not (index == owner and on_trait):
                 fail(ARROW_ON_NON_TRAIT, expr.pos)
+
+    def names_decl(self, path: S.NamePath, decl: Decl) -> bool:
+        """Whether `path` names `decl` from this module."""
+        try:
+            return self.r.lookup(self.module, path) is decl
+        except ResolveError:
+            return False
 
     def alias_qualifier(self, names: S.NamePath) -> Optional[Decl]:
         """The type alias that qualifies the last name of an expression path, `Count::make`, if one does."""

@@ -1184,8 +1184,6 @@ class FnInfer:
         ref = expr.ref
         match ref:
             case ("local", name):
-                if any(args for _, args in expr.segments):
-                    fail("explicit type arguments on local values are not supported; specialize the named function before binding", expr.pos)
                 local = self.lookup(name, expr.pos)
                 if local is None:
                     fail(f"unknown local {name}", expr.pos)
@@ -1230,13 +1228,13 @@ class FnInfer:
         impl_params = len(decl.impl.forall.params + decl.impl.forall.determined) \
             if decl is not None and decl.kind == "method" and decl.impl is not None and decl.impl.forall else 0
         if own:
-            explicit = [p for p in sig.params if not p.name.startswith("Env#")]
-            # The function's own parameters only: an impl's are written on its type, `Type[A]::f`.
-            mine = explicit[impl_params:]
+            # The function's own parameters only: an impl's are written on its type, `Type[A]::f`, and the
+            # environments of its closure parameters, last, are never written.
+            mine = sig.params[impl_params:len(sig.params) - sig.implicit]
             if len(mine) != len(own):
                 fail(f"{segments[-1][0]} takes {counted(len(mine), 'type argument')}", path.pos)
             for p, a in zip(mine, own):
-                if not isinstance(a, S.TIgnored) and a != S.TBrand("'_") and p.name in sub:
+                if not isinstance(a, S.TIgnored) and p.name in sub:
                     self.unify(sub[p.name], self.type(a), path.pos)
         if path.qualifier is not None:
             assert decl is not None and decl.kind == "method" and decl.impl is not None
@@ -1251,8 +1249,12 @@ class FnInfer:
                 fail("method type arguments belong on the impl type, not a namespace", path.pos)
             if len(segments[-2][1]) != len(target.args):
                 fail(f"the impl type qualifier takes {counted(len(target.args), 'type argument')}", path.pos)
-            written = C.Named(target.name, tuple(self.type(a) for a in segments[-2][1]))
-            self.unify(subst(target, sub), written, path.pos)
+            # Each argument written, `_` where inference fills one in.
+            instantiated = subst(target, sub)
+            assert isinstance(instantiated, C.Named)
+            for t, a in zip(instantiated.args, segments[-2][1]):
+                if not isinstance(a, S.TIgnored):
+                    self.unify(t, self.type(a), path.pos)
 
     def through_alias(self, path: S.Path, alias: Decl, decl: Decl, sub: dict[str, C.Type]) -> None:
         """A method named through the type alias `alias`, `Twins[u8]::make` or `Twins::make`: the alias's body,
@@ -1264,7 +1266,7 @@ class FnInfer:
             fail(f"{alias.name} takes {counted(len(params), 'type argument')}, got {len(written)}", path.pos)
         args = self.instantiate(params, alias.name, path.pos)
         for p, a in zip(params, written):
-            if not isinstance(a, S.TIgnored) and a != S.TBrand("'_"):
+            if not isinstance(a, S.TIgnored):
                 self.unify(args[p.name], self.type(a), path.pos)
         head = decl.impl.type
         owner = self.r.lookup(decl.module, head.path) if isinstance(head, S.TName) and not head.args else None
@@ -1291,11 +1293,13 @@ class FnInfer:
         """The type a struct, tuple or enum is built at: its parameters instantiated, and any written ones applied."""
         td = self.sigs.types[self.sigs.name(decl)]
         self.require_visible_shape(C.Named(td.name), expr.pos)
-        if len(written) > len(td.params):
-            fail(f"{td.name} accepts at most {counted(len(td.params), 'type argument')}, got {len(written)}", expr.pos)
+        # None or all, `_` where inference fills one in.
+        if written and len(written) != len(td.params):
+            fail(f"{td.name} takes {counted(len(td.params), 'type argument')}, got {len(written)}", expr.pos)
         sub = self.instantiate(td.params, Surface((), {}, (td.name,)).name(td.name), expr.pos)
         for p, a in zip(td.params, written):
-            self.unify(sub[p.name], self.type(a), expr.pos)
+            if not isinstance(a, S.TIgnored):
+                self.unify(sub[p.name], self.type(a), expr.pos)
         self.require_parameter_kinds(td.params, sub, expr.pos)
         return td, sub, C.Named(td.name, tuple(sub[p.name] for p in td.params))
 
@@ -1919,7 +1923,7 @@ class FnInfer:
 
     def trait_call(self, expr: S.Call, callee: S.Path, trait_decl: Decl, method: str) -> C.Type:
         trait = self.sigs.traits[self.sigs.name(trait_decl)]
-        written = self.path_arguments(callee, trait_decl, member=True)   # never more than its parameters: resolution
+        written = self.path_arguments(callee, trait_decl, member=True)   # none or all its inputs: resolution
         targs = [Meta("brand" if kind == C.BRAND else "type") for kind in trait.param_kinds]
         for t, a in zip(targs, written):
             if not isinstance(a, S.TIgnored):
@@ -1979,8 +1983,10 @@ class FnInfer:
             case "static_brand":
                 return C.Brand(C.Skolem("static"))
             case "obligation" | "ownership":
-                inner = self.type(targs[0]) if targs else Meta()
-                if not targs:
+                # `_` is as if none were written.
+                written = targs and not isinstance(targs[0], S.TIgnored)
+                inner = self.type(targs[0]) if written else Meta()
+                if not written:
                     self.unwritten.append((inner, f"type argument T of {name}; write {name}[T]()", expr.pos))
                 return C.Obligation(inner) if name == "obligation" else C.Ownership(inner)
             case "trap":

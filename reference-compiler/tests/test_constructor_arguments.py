@@ -54,8 +54,13 @@ class ConstructorArgumentTests(unittest.TestCase):
             self.run_source(DECLS + 'export package::Flag::On; '
                             'fn main() -> i32 { let x = package[bool]::On; 7i32 }', 7)
 
-    def test_omitted_partial_and_full_arguments_infer_remaining_types(self):
-        for args in ('', '[u32]', '[u32, u32]'):
+    def test_partial_arguments_are_rejected(self):
+        for expression in ('S[u32].{ first: 3u32, second: 4u32 }', 'Pair[u32].(3u32, 4u32)', 'E[u32]::Empty'):
+            with self.subTest(expression=expression):
+                self.reject('let x = ' + expression + '; 7i32')
+
+    def test_omitted_full_and_placeholder_arguments_infer_remaining_types(self):
+        for args in ('', '[u32, _]', '[u32, u32]', '[_, _]'):
             with self.subTest(args=args):
                 self.run_source(DECLS + '''fn main() -> i32 {
                     let s = S''' + args + '''.{ first: 3u32, second: 4u32 };
@@ -67,12 +72,12 @@ class ConstructorArgumentTests(unittest.TestCase):
 
     def test_payload_free_variant_uses_expected_type(self):
         self.run_source(DECLS + '''fn main() -> i32 {
-            let value: E[u32, bool] = E[u32]::Empty;
+            let value: E[u32, bool] = E[u32, _]::Empty;
             match value { E::Item(a, b) => 0i32, E::Empty => 7i32 }
         }''', 7)
 
     def test_brand_arguments_remain_inferred_or_explicit(self):
-        for args in ('', "[u32]", "[u32, 'a]"):
+        for args in ('', "[u32, _]", "[_, 'a]", "[u32, 'a]"):
             with self.subTest(args=args):
                 self.run_source('''forall T, 'k. exposed struct Tagged { witness: core::cap::Brand['k], value: T }
                     fn main() -> i32 {

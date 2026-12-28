@@ -1386,6 +1386,15 @@ RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
     # a `->` in an expression is a trait's, before all of its outputs, or names no outputs at all
     (app(CONV + "fn f() -> u32 { Conv[u8, u8, u32]::conv(1u8) }\n"), "app"),
     (app(CONV + "fn f() -> u32 { Conv[u8 -> u8, u32]::conv(1u8) }\n"), "app"),
+    # a trait's inputs are written all or none, never a prefix
+    (app(CONV + "fn f() -> u32 { Conv[u8]::conv(1u8) }\n"), "app"),
+    # a local takes no type arguments, whatever its use: a place, a lent place or a lent closure called
+    (app("exposed struct S { n: u32 }\nfn f(x: S) -> u32 { x[bool].n }\n"), "app"),
+    (app("fn g(&y: u32) -> u32 { y }\nfn f(x: u32) -> u32 { g(&x[bool]) }\n"), "app"),
+    (app("fn f(&k: closure(u32) -> u32) -> u32 { k[bool](1u32) }\n"), "app"),
+    (app("forall T. fn id(x: T) -> T { x }\nfn f() -> i32 { let g = id[i32]; g[bool](7i32) }\n"), "app"),
+    # a `->` only on the trait's own name, never on a namespace that names its method
+    (app(CONV + "export package::Conv::conv;\nfn f() -> u32 { package[u8, u8 -> u32]::conv(1u8) }\n"), "app"),
     (app("forall A, B. trait Pairing { fn sum(a: A, b: B) -> u32; }\nfn f() -> u32 { Pairing[u32, u32, bool]::sum(1u32, 2u32) }\n"), "app"),
     (app("forall X. fn id(x: X) -> X { x }\nfn f() -> u8 { id[u8 -> u8](1u8) }\n"), "app"),
     (app("forall X, Y. struct Pair { a: X, b: Y }\nfn f() -> u32 { let p = Pair[u8 -> u32].{ a: 1u8, b: 2u32 }; 0u32 }\n"), "app"),
@@ -1406,8 +1415,8 @@ RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
 
 # Packages that resolution accepts, spelled in other ways than the repository's.
 RESOLVED: tuple[tuple[dict[str, str], str], ...] = (
-    # a trait's arguments in an expression: its inputs, all or some, or all of them `->` all of its outputs
-    (app(CONV + "fn f() -> u32 { Conv[u8, u8 -> u32]::conv(1u8) + Conv[u8, u8]::conv(1u8) + Conv[u8]::conv(1u8) }\n"), "app"),
+    # a trait's arguments in an expression: none, all of its inputs, or all of them `->` all of its outputs
+    (app(CONV + "fn f() -> u32 { Conv[u8, u8 -> u32]::conv(1u8) + Conv[u8, u8]::conv(1u8) + Conv::conv(1u8) }\n"), "app"),
     # a method named through a type alias, imported or written with its module's path
     (app("type P = lib::shapes::Point;\nfn f() -> u32 { P::get(lib::shapes::make(1u32)) + package::P::get(lib::shapes::make(2u32)) }\n"), "app"),
     # dependencies found by name, through a root the root manifest lists, and `core` from the toolchain
