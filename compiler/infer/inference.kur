@@ -36,6 +36,7 @@ use std::slice::Slice;
 use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
+use std::fmt::writers;
 use package::types::coherence::{check_coherence, check_coverage};
 use package::types::literals::valid_literal;
 use package::kurs::core::{ForeachType, Kind, Member, Meta, MetaKind, ModuleId, Name, Param, Premise, Program, Seq, Tables, Type, TypeDecl};
@@ -1511,20 +1512,6 @@ impl Infer['k] {
         found
     }
 
-    // A blanket impl's method is found from a package that is the impl's or depends on it, directly
-    // or through other packages, when every trait bounding the impl's type parameter is visible there
-    // (and it has one).
-    fn blanket_visible(self, @cx: Domain!['k], method: Decl['k], home: ModuleId['k], visible: ArenaSet[u32, Unkeyed, 'k]) -> bool {
-        let bounds = self.blanket_bounds(@cx, method, home);
-        var i = 0usize;
-        while i < bounds.len(&cx) {
-            if !visible.contains(&cx, bounds.at(&cx, i).id) {
-                return false;
-            }
-            i = i + 1usize;
-        }
-        !bounds.is_empty(&cx)
-    }
 
     // The traits bounding the type parameter of a blanket impl's method, none when `home`'s package is
     // not the impl's and does not depend on it.
@@ -5190,7 +5177,7 @@ impl Body['k] {
             var i = 0usize;
             while i < blanket.len(&cx) {
                 let d = blanket.at(&cx, i);
-                if d.kind.is(&cx, "method") && self.inf.copy(&cx).blanket_visible(@cx, d, self.home, visible) {
+                if d.kind.is(&cx, "method") && self.blanket_active(@cx, d, t) {
                     if self.inf.copy(&cx).r.exposed_to(@cx, d, self.home) {
                         candidates.push(@cx, Lookup::Method.(self.inf.copy(&cx).sigs.sigs.at(&cx, d.id)));
                     } else {
@@ -5217,6 +5204,25 @@ impl Body['k] {
     // For a method no visible trait provides: the traits not visible in the calling module that would
     // provide it, to import: a trait of one input with the method, or a trait bounding a blanket impl
     // that has it and that the module may name.
+    // A blanket impl's method is found in the module that declares it and in a module that imports that
+    // module (`use m;`, or a name re-exporting it) or globs it (`use m::*;`), never through an import of a
+    // single member; and only for a receiver each trait bounding the impl's type parameter may hold of
+    // (`may_hold`).
+    fn blanket_active(self, @cx: Domain!['k], method: Decl['k], t: Type['k]) -> bool {
+        let bounds = self.inf.copy(&cx).blanket_bounds(@cx, method, self.home);
+        if bounds.is_empty(&cx) || !self.inf.copy(&cx).r.imports_module(@cx, self.home, method.home) {
+            return false;
+        }
+        var i = 0usize;
+        while i < bounds.len(&cx) {
+            if !self.may_hold(@cx, self.inf.copy(&cx).sigs.name(@cx, bounds.at(&cx, i)), t) {
+                return false;
+            }
+            i = i + 1usize;
+        }
+        true
+    }
+
     fn import_hint(self, @cx: Domain!['k], name: Name['k]) -> Str['k] {
         let visible = self.inf.copy(&cx).visible_traits(@cx, self.home);
         let hidden: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
@@ -5229,27 +5235,28 @@ impl Body['k] {
             }),
             None => (),
         };
-        let blanket = self.inf.copy(&cx).r.attached.get_or(&cx, (Owner::Blanket, name.text()), ArenaVec::new(@cx));
-        var i = 0usize;
-        while i < blanket.len(&cx) {
-            let d = blanket.at(&cx, i);
-            if d.kind.is(&cx, "method") && self.inf.copy(&cx).r.exposed_to(@cx, d, self.home) {
-                let bounds = self.inf.copy(&cx).blanket_bounds(@cx, d, self.home);
-                var k = 0usize;
-                while k < bounds.len(&cx) {
-                    let b = bounds.at(&cx, k);
-                    if !visible.contains(&cx, b.id) {
-                        hidden.insert(@cx, b.name);
-                    }
-                    k = k + 1usize;
-                }
-            }
-            i = i + 1usize;
-        }
         let names = hidden.keys(@cx);
         names.sort_by(@cx, &|&cx, a, b| a.cmp(&cx, b));
         if names.is_empty(&cx) {
-            Str::from_static(&cx, "")
+            let modules: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+            let blanket = self.inf.copy(&cx).r.attached.get_or(&cx, (Owner::Blanket, name.text()), ArenaVec::new(@cx));
+            var i = 0usize;
+            while i < blanket.len(&cx) {
+                let d = blanket.at(&cx, i);
+                let r = self.inf.copy(&cx).r;
+                if d.kind.is(&cx, "method") && r.exposed_to(@cx, d, self.home) && !self.inf.copy(&cx).blanket_bounds(@cx, d, self.home).is_empty(&cx)
+                    && !r.imports_module(@cx, self.home, d.home) {
+                    modules.insert(@cx, r.module_text(@cx, d.home));
+                }
+                i = i + 1usize;
+            }
+            let shown = modules.keys(@cx);
+            shown.sort_by(@cx, &|&cx, a, b| a.cmp(&cx, b));
+            if shown.is_empty(&cx) {
+                Str::from_static(&cx, "")
+            } else {
+                Buffer!::new().put("; it is a method of a blanket impl in ").write(&cx, listed(@cx, shown)).put(": import that module, or a name re-exporting it").save(@cx)
+            }
         } else if names.len(&cx) == 1usize {
             Buffer!::new().put("; the trait ").write(&cx, names.at(&cx, 0usize)).put(" provides it, import it").save(@cx)
         } else {

@@ -101,7 +101,7 @@ def expected_f32(bits: int) -> str:
 # same bits.
 FORMAT_PROGRAM = '''
 use std::buffer::Buffer!;
-use std::fmt::Write;
+use std::fmt::Write; use std::fmt::writers;
 use std::io::stdout;
 use std::option::Result;
 use std::parse::{ParseError, parse_all};
@@ -229,7 +229,7 @@ PARSE_PROGRAM = '''
 use std::buffer::Buffer!;
 use std::cap::Read;
 use std::cursor::Cursor;
-use std::fmt::Write;
+use std::fmt::Write; use std::fmt::writers;
 use std::io::{stdin, stdout};
 use std::option::{Option, Result};
 use std::parse::{ParseError, parse_all};

@@ -25,7 +25,7 @@ CORE = f'[dependencies.core]\npath="{LIB / "core"}"\n'
 
 FSTRING_BRANCHES = """
 use std::buffer::Buffer!;
-use std::fmt::Write;
+use std::fmt::Write; use std::fmt::writers;
 
 fn main() -> i32 {
     var n = 5u32;
@@ -742,7 +742,7 @@ fn main() -> i32 {
     def test_an_fstring_rejects_a_linear_value_it_would_drop_where_it_is_written(self):
         with tempfile.TemporaryDirectory(prefix="kursal-fstring-") as base:
             path = Path(base) / "fstr_lin.kur"
-            path.write_text("use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::io::stdout;\nfn main() {\n"
+            path.write_text("use std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nuse std::io::stdout;\nfn main() {\n"
                             "    let name = Buffer!::new();\n    stdout().writef(f\"hi {name}\\n\").dispose();\n}\n")
             resolver = resolve(path)
             with self.assertRaisesRegex(KursError, r"fstr_lin\.kur:6:27: \{name\} in an f-string drops a linear value; "

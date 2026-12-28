@@ -22,6 +22,12 @@ Changes since 0.1.0; a breaking one says what to change.
 - A method's path takes only the method's own type arguments; the impl's go on the type
   (`Box[i32]::get`). An impl head gives every parameter or none.
 - Methods can be named through a type alias (`Alias::method`).
+- A method call considers a trait only where it may hold of the receiver, judged by type heads, so
+  two traits sharing a method name no longer clash on a type only one of them has an instance for.
+- A blanket impl's methods (`forall W where Write[W]. impl W`) are found only in modules that
+  import or glob the module declaring the impl. Add `use std::fmt::writers;` (or `use core::fmt;`)
+  where `put`, `write` or `writef` is called, `use std::iter;` for the iterator adapters, `use
+  std::collections::vec;` for `collect_vec` and `use std::buffer;` for `collect_bytes`.
 
 **Library**
 
@@ -37,6 +43,8 @@ Changes since 0.1.0; a breaking one says what to change.
   (`core::hash::SeedHash`).
 - The arena context trait is `Place`; `Allocate` names getting memory from a source.
 - A type's implementation helpers are private to its module.
+- `std::fmt::writers` re-exports `core::fmt`, the module whose import brings the writer methods.
+  `collect_vec` moved to `std::collections::vec`.
 - `std::process::current_exe` gives the path of the running executable. The compiler finds
   the `lib/` beside its own directory through it, so an unpacked release works without `/proc`.
 

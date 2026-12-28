@@ -221,14 +221,16 @@ class MethodVisibilityTests(unittest.TestCase):
             run_modules("forall T where package::m::Show[T], package::n::Other[T]. fn f(x: T) -> u32 { x.show() }\n",
                         m=SHOW, n=OTHER)
 
-    def test_blanket_methods_need_their_bound_visible_and_their_package_a_dependency(self):
-        run_modules("use package::m::Next;\nfn f(x: u32) -> u32 { x.twice() }\n", m=NEXT)
+    def test_blanket_methods_need_their_module_imported_and_their_package_a_dependency(self):
+        run_modules("use package::m;\nfn f(x: u32) -> u32 { x.twice() }\n", m=NEXT)
         with self.assertRaisesRegex(InferError, "u32 has no method twice"):
             run_modules("fn f(x: u32) -> u32 { x.twice() }\n", m=NEXT)
+        with self.assertRaisesRegex(InferError, "u32 has no method twice; it is a method of a blanket impl in p::m"):
+            run_modules("use package::m::Next;\nfn f(x: u32) -> u32 { x.twice() }\n", m=NEXT)
         # Through a re-export: `a` depends on `c`, which declares the impl, only through `b`.
         root = tree({"a/kur.toml": manifest("a", ("b",)),
-                     "a/lib.kur": "use b::Next;\nfn f(x: u32) -> u32 { x.twice() }\n",
-                     "b/kur.toml": manifest("b", ("c",)), "b/lib.kur": "use c::Next;\nexport Next;\n",
+                     "a/lib.kur": "use b::next;\nfn f(x: u32) -> u32 { x.twice() }\n",
+                     "b/kur.toml": manifest("b", ("c",)), "b/lib.kur": "use c::Next;\nexport Next;\nuse c as next;\nexport next;\n",
                      "c/kur.toml": manifest("c"), "c/lib.kur": NEXT + "export Next;\n"})
         resolver = resolve(root / "a")
         infer(resolver, signatures(resolver))

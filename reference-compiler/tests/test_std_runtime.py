@@ -52,7 +52,7 @@ COUNTED_LINK = ("-Wl,--wrap=malloc,--wrap=realloc,--wrap=read",)
 IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     "input over a file": ('''
     use std::buffer::Buffer!;
-    use std::fmt::Write;
+    use std::fmt::Write; use std::fmt::writers;
     use std::fs::write;
     use std::io::{Error!, File!, Input!, stdout};
     use std::option::{Option, Result};
@@ -130,7 +130,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     }''', "", "[first] 3 0 5 second\nt [hird line] (rest of it) [first] ahead second\nthird line\nrest of it end 0 0 0 kept 21"),
     "output over a file": ('''
     use std::buffer::Buffer!;
-    use std::fmt::Write;
+    use std::fmt::Write; use std::fmt::writers;
     use std::fs::read;
     use std::io::{Error!, File!, Output!, stdout};
     use std::option::Result;
@@ -170,7 +170,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     }''', "", "one two 3 " + "x" * 8192 + " end 0 28 28"),
     "input over stdin": ('''
     use std::buffer::Buffer!;
-    use std::fmt::Write;
+    use std::fmt::Write; use std::fmt::writers;
     use std::io::{Error!, Input!, stdin, stdout};
     use std::process::trap;
     // How many bytes a read gave, or 9 for a failure.
@@ -327,7 +327,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::buffer::Buffer!;
             use std::collections::vec::Vec!;
             use std::collections::hashmap::HashMap!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::option::Option;
             forall T where Dispose[T -> ()].
             fn end(value: T) {
@@ -450,7 +450,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''use std::io::printf;
 
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::collections::hashmap::{HashMap!, HashMapIn!};
             use std::collections::vec::Vec!;
             use std::io::stdout;
@@ -511,7 +511,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::buffer::Buffer!;
             use std::collections::hashmap::HashMap!;
             use std::collections::vec::Vec!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::hash::Seed;
             extern "C" fn probe_allocations() -> u64;
             fn main() -> i32 {
@@ -577,7 +577,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::buffer::Buffer!;
             use std::collections::hashmap::HashMap!;
             use std::collections::vec::Vec!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::hash::Seed;
             use std::io::printf;
             fn main() -> i32 {
@@ -686,7 +686,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::thread;
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::option::Result;
             fn main() -> i32 {
                 let owned = Buffer!::new().put("abc");
@@ -996,7 +996,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::arena::Domain!;
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::io::{Error!, File!};
             use std::fs::{FileKind, canonicalize, metadata, mkdir, path_exists, read_dir, read_to_arena, remove, rename, write};
             use std::option::{Option, Result};
@@ -1106,7 +1106,7 @@ class StdRuntimeTests(unittest.TestCase):
             self.expect('''
                 use std::env::variable;
                 use std::io::stdout;
-use std::fmt::Write;
+use std::fmt::Write; use std::fmt::writers;
                 use std::option::Option;
                 fn main() -> i32 {
                     match variable(&(), "KURSAL_TEST_VARIABLE") {
@@ -1129,7 +1129,7 @@ use std::fmt::Write;
     def test_args_are_the_entry_parameter(self):
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::io::stdout;
             use std::option::Option;
             use std::process::Args;
@@ -1238,7 +1238,7 @@ use std::fmt::Write;
     def test_run_reports_exit_signal_and_spawn_errors(self):
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::fs::write;
             use std::io::stdout;
             use std::option::Result;
@@ -1267,7 +1267,7 @@ use std::fmt::Write;
         self.expect('''
             use std::io::stdout;
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::option::Result;
             use std::process::{Child!, Command!, Exit, Polled!, available_parallelism, trap};
             fn started(command: Command!) -> Child! {
@@ -1351,7 +1351,7 @@ use std::fmt::Write;
     def test_commands_take_their_streams_environment_and_directory(self):
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::fs::{mkdir, write};
             use std::io::{File!, stdout};
             use std::option::{Option, Result};
@@ -1592,7 +1592,7 @@ use std::fmt::Write;
 
             use std::buffer::{Buffer!, BoundBuffer!};
             use std::cap::{Exclusive!, Read, Tag!, Witness!};
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::io::stdout;
             use std::option::Option;
             use std::process::{exit, trap};
@@ -1765,7 +1765,7 @@ use std::fmt::Write;
         # Writing an error reads its description into the formatting frame: 1000 writes into a
         # buffer that has room make no allocation.
         self.expect('''
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::io::File!;
             use std::option::Result;
             use std::buffer::Buffer!;
@@ -1857,7 +1857,7 @@ use std::fmt::Write;
             use std::cursor::Cursor;
             use core::dtoa::{Decimal, shortest_f32, shortest_f64};
             use core::atof::{Spelling, nearest_f32, nearest_f64};
-            use std::fmt::{Write, write_u64_radix};
+            use std::fmt::{Write, write_u64_radix}; use std::fmt::writers;
             use std::io::stdout;
             use std::option::Option;
             fn digits(d: Option[Decimal]) -> (u64, u32, i32) {
@@ -1921,7 +1921,7 @@ use std::fmt::Write;
         self.expect('''
             use std::buffer::Buffer!;
             use std::cmp::{Eq, Ord, Order};
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::hash::{Seed, key_hash};
             use std::option::{Option, Result};
             fn h(o: Option[u32]) -> u64 { key_hash(&(), &o, &(Seed::new(1u64, 2u64))) }
@@ -1976,7 +1976,7 @@ use std::fmt::Write;
             use std::array::Array!;
             use std::buffer::Buffer!;
             use std::cmp::{Eq, Ord};
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::hash::{Seed, key_hash};
             use std::mem::alloca;
             fn ends(a: Array![Buffer!]) {
@@ -2079,7 +2079,7 @@ use std::fmt::Write;
         self.expect('''use std::io::printf;
 
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::fs::{read, write};
             use std::io::{Error!, File!, stdout};
             use std::option::Result;
@@ -2189,7 +2189,7 @@ use std::fmt::Write;
         result = self.run_program('''
             use std::arena::Domain!;
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::io::{eprint, print, stderr, stdout};
             use std::str::Str;
             fn main() {
@@ -2211,7 +2211,7 @@ use std::fmt::Write;
         # Each type `Format` covers, put straight into stdout, and into a buffer that is put there.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::io::{Error!, File!, stdout};
             use std::option::Result;
             fn error() -> Error! {
@@ -2240,7 +2240,7 @@ use std::fmt::Write;
         self.expect('''
             use std::arena::Domain!;
             use std::buffer::Buffer!;
-            use std::fmt::{CountingWriter, FixedWriter!, Write};
+            use std::fmt::{CountingWriter, FixedWriter!, Write}; use std::fmt::writers;
             use std::io::stdout;
             use std::option::Result;
             use std::str::Str;
@@ -2270,7 +2270,7 @@ use std::fmt::Write;
         # thread holding one may print again.
         result = self.run_program('''
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::io::{print, stdout};
             use std::option::Result;
             use std::process::trap;
@@ -2321,7 +2321,7 @@ use std::fmt::Write;
         # its literal text, here into writers a generic function knows only by `Write`, and lent.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::{Format, Write};
+            use std::fmt::{Format, Write}; use std::fmt::writers;
             use std::io::stdout;
             use std::str::Str;
             forall W where Write[W].
@@ -2344,7 +2344,7 @@ use std::fmt::Write;
         # `()` reads 'static (`Read[() -> 'static]`), so a literal formats where `.write(out)` lends it.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::{Format, Write};
+            use std::fmt::{Format, Write}; use std::fmt::writers;
             use std::io::stdout;
             forall T, W where Format[T, W, ()], Write[W], Copy[T].
             fn show(out: W, x: T) -> W {
@@ -2360,7 +2360,7 @@ use std::fmt::Write;
         self.expect('''
             use std::arena::Domain!;
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::io::stdout;
             use std::str::Str;
             fn main() {
@@ -2433,7 +2433,7 @@ use std::fmt::Write;
             for fd in (0, 1, 2):
                 os.close(fd)
         self.expect('''
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::io::{File!, eprint, print, stdin};
             use std::option::{Option, Result};
             fn main() -> i32 {
@@ -2473,7 +2473,7 @@ use std::fmt::Write;
         self.expect('''
             use std::io::{stdin, stdout};
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::option::{Option, Result};
             fn main() -> i32 {
                 var input = stdin();
@@ -2568,7 +2568,7 @@ use std::fmt::Write;
     def test_a_zero_capacity_buffer_grows(self):
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             fn main() -> i32 {
                 var b = Buffer!::with_capacity(0usize).write_byte(b'a').put("bc");
                 let n = b.&len();
@@ -2752,7 +2752,7 @@ use std::fmt::Write;
         # `next`: the same items in the same order (an order-sensitive digest), and both run out after.
         self.expect('''
             use std::collections::vec::{Vec!, VecIter!};
-            use std::iter::{Iterate, fold_by_next, range};
+            use std::iter::{Iterate, fold_by_next, range}; use std::iter;
             use std::option::Option;
             fn mix(acc: u64, x: u64) -> u64 {
                 acc * 31u64 + x + 1u64
@@ -2816,7 +2816,7 @@ use std::fmt::Write;
 
     def test_chain_and_zip_stop_pulling_a_finished_side(self):
         self.expect('''
-            use std::iter::{Iterate, fold_by_next, zip};
+            use std::iter::{Iterate, fold_by_next, zip}; use std::iter;
             use std::option::Option;
             // Ends after three items, then would start again: a side that is pulled after it ended.
             exposed struct Flaky { n: u32 }
@@ -2857,7 +2857,7 @@ use std::fmt::Write;
 
     def test_take_and_skip_stop_pulling_a_finished_iterator(self):
         self.expect('''
-            use std::iter::{Iterate, fold_by_next};
+            use std::iter::{Iterate, fold_by_next}; use std::iter;
             use std::option::Option;
             // Ends after three items, then would start again: an iterator pulled after it ended.
             exposed struct Flaky { n: u32 }
@@ -2960,7 +2960,7 @@ use std::fmt::Write;
                     lead = bits - u.bit_length()
                     trail = (u & -u).bit_length() - 1 if u else bits
                     lines.append(f"{bin(u).count('1')} {lead} {trail} {wrap(left, bits, signed)} {wrap(right, bits, signed)}")
-        source = "use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::io::printf;\n" + "\n".join(functions) + \
+        source = "use std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nuse std::io::printf;\n" + "\n".join(functions) + \
             "\nfn main() {\n" + "\n".join("    " + c for c in calls) + "\n}\n"
         result = self.run_program(source)
         self.assertEqual(result.returncode, 0, result.stderr[:500])
@@ -3066,7 +3066,7 @@ use std::fmt::Write;
         self.reject('''
             use std::buffer::Buffer!;
             use core::dtoa::Decimal;
-            use core::fmt::write_decimal;
+            use core::fmt::write_decimal; use core::fmt;
             fn main() -> i32 {
                 let d = Decimal.{ digits: 7u64, count: 4000u32, point: 4000i32 };
                 let b = write_decimal(Buffer!::new(), d, false);
@@ -3115,7 +3115,7 @@ use std::fmt::Write;
                 values |= {-1, -9, -10}
             calls += [f"round_{t}({literal(t, v)})" for v in sorted(values)]
         source = """use std::buffer::Buffer!;
-use std::fmt::Write;
+use std::fmt::Write; use std::fmt::writers;
 use std::option::Result;
 use std::parse::{ParseError, parse_all};
 """ + "\n".join(functions) + "\nfn main() -> i32 {\n    let failed = " + " + ".join(calls) + ";\n    failed as i32\n}\n"
@@ -3159,7 +3159,7 @@ use std::parse::{ParseError, parse_all};
         for t, text, _ in alls:
             calls.append(f'{{ let r: Result[{t}, ParseError] = parse_all(&(), "{text}"); whole(r); }}')
         source = """use std::cursor::Cursor;
-use std::fmt::{Format, Write};
+use std::fmt::{Format, Write}; use std::fmt::writers;
 use std::io::stdout;
 use std::option::Result;
 use std::parse::{Parse, ParseError, ParseErrorKind, parse_all};
@@ -3192,7 +3192,7 @@ fn main() {
         use std::option::{Option, Result};
         use std::str::Str;
         use std::buffer::Buffer!;
-        use std::fmt::Write;
+        use std::fmt::Write; use std::fmt::writers;
         fn main() -> i32 {
             let a = Option::Some.(3u32).unwrap();
             let r: Result[u32, u32] = Result::Ok.(4u32);
@@ -3335,7 +3335,7 @@ fn main() {
             use std::arena::Domain!;
             use std::collections::list::List;
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::str::Str;
             use std::slice::Slice;
             forall 'k.
@@ -3381,7 +3381,7 @@ fn main() {
         self.expect('''
             use std::buffer::Buffer!;
             use std::cmp::Ord;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             fn main() -> i32 {
                 var exists 't. (tag, bytes, open) = Buffer!::new().put("abc").bind();
                 bytes.set(@tag, 1usize, b'x');
@@ -3400,7 +3400,7 @@ fn main() {
 
     def test_zip_leaves_the_longer_side_unread(self):
         self.expect('''
-            use std::iter::{range, Iterate};
+            use std::iter::{range, Iterate}; use std::iter;
             fn main() -> i32 {
                 var z = range(0usize, 2usize).zip(range(0usize, 10usize));
                 var pairs = 0usize;
@@ -3434,7 +3434,7 @@ fn main() {
         # and text's bytes through its read methods; the writer comes back once the tree is joined.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::str::Str;
             fn main() -> i32 {
                 var exists 'b. (tag, bytes, open) = Buffer!::new().put("  key=value \\n").bind();
@@ -3465,7 +3465,7 @@ fn main() {
     def test_readers_of_a_shared_tree_cannot_write(self):
         self.reject('''
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             fn main() -> i32 {
                 let exists 'b. (tag, bytes, open) = Buffer!::new().put("ab").bind();
                 var exists 'l, 'r. (left, right, split) = tag.split();
@@ -3482,7 +3482,7 @@ fn main() {
         self.expect('''
             use std::arena::Domain!;
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::hash::{Hash, Hasher, Seed, SipHash, key_eq, key_hash};
             use std::cap::Exclusive!;
             use std::str::Str;
@@ -3533,7 +3533,7 @@ fn main() {
         self.expect('''
             use std::hash::{Hash, Seed, key_hash};
             use std::io::{Error!, stdout};
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::option::Result;
             fn main() -> Result[(), Error!] {
                 let seed = Seed::new(''' + f"{seed[0]}u64, {seed[1]}u64" + ''');
@@ -3551,7 +3551,7 @@ fn main() {
             use std::collections::vec::Vec!;
 
             use std::io::{Error!, stdout};
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::option::Result;
             fn most_in_one_bucket(seed: Seed) -> u32 {
                 var counts = Vec![u32]::new();
@@ -3614,7 +3614,7 @@ fn main() {
             use std::hash::{Hash, Seed, key_hash};
             use std::process::hash_seed;
             use std::io::{Error!, stdout};
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::option::Result;
             fn main() -> Result[(), Error!] {
                 let first = key_hash(&(), &"a fixed string", &(hash_seed()));
@@ -3839,7 +3839,7 @@ fn main() {
             use std::buffer::Buffer!;
             use std::collections::vec::Vec!;
             use std::cmp::Order;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             fn next(s: u64) -> u64 {
                 var x = s ^ (s << 13u64);
                 x = x ^ (x >> 7u64);
@@ -4018,7 +4018,7 @@ fn main() {
         # written, then the function that asked, before the trap instruction stops the process.
         result = self.run_program('''
             use std::io::stdout;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::collections::vec::Vec!;
             fn main() -> i32 {
                 var out = stdout();
@@ -4036,7 +4036,7 @@ fn main() {
         # names the function it is in, by its Kursal path, before the trap instruction stops the process.
         result = self.run_program('''
             use std::io::stdout;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::collections::vec::Vec!;
             fn divide(a: u32, b: u32) -> u32 { a / b }
             fn main() -> i32 {
@@ -4152,7 +4152,7 @@ fn main() {
         self.expect('''
             use std::collections::hashmap::HashMap!;
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::cap::Exclusive!;
             use std::str::Str;
             use std::cursor::Cursor;
@@ -4234,7 +4234,7 @@ fn main() {
         self.expect('''
             use std::collections::vec::Vec!;
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::option::Option;
             fn label(n: u64) -> Buffer! { Buffer!::new().put(n) }
             fn drop(b: Buffer!) { b.dispose(); }
@@ -4296,7 +4296,7 @@ fn main() {
         self.expect('''
             use std::collections::vec::Vec!;
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::option::Option;
             fn label(n: u64) -> Buffer! { Buffer!::new().put(n) }
             fn drop(b: Buffer!) { b.dispose(); }
@@ -4338,7 +4338,7 @@ fn main() {
             use std::buffer::Buffer!;
             use std::collections::hashmap::HashMap!;
             use std::collections::vec::Vec!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             use std::option::Option;
             fn next(s: u64) -> u64 {
                 var x = s ^ (s << 13u64);
@@ -4869,7 +4869,7 @@ fn main() {
     def test_buffers_truncate_and_clear(self):
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Write;
+            use std::fmt::Write; use std::fmt::writers;
             fn main() -> i32 {
                 var b = Buffer!::new().put("hello").truncate(2usize).put("y");
                 let n = b.&len();

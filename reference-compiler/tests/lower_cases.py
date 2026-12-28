@@ -49,13 +49,13 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
     ("exposed enum L { R, A, G }\nfn f(l: L) -> u32 { match l { R => 1u32, G => 2u32 } }\n",
      "2:21: a match must cover every enum variant; it misses A"),
     # `{x}` hands its value to `Format::format` and drops the copy it gets back.
-    ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::io::stdout;\nfn main() {\n"
+    ("use std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nuse std::io::stdout;\nfn main() {\n"
      "    let name = Buffer!::new();\n    stdout().writef(f\"hi {name}\\n\").dispose();\n}\n",
      "6:27: {name} in an f-string drops a linear value; lend it with {&name}"),
-    ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::io::stdout;\nstruct P! { b: Buffer! }\nfn main() {\n"
+    ("use std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nuse std::io::stdout;\nstruct P! { b: Buffer! }\nfn main() {\n"
      "    let p = P!.{ b: Buffer!::new() };\n    stdout().writef(f\"hi {p.b}\\n\").dispose();\n}\n",
      "7:27: {p.b} in an f-string drops a linear value; lend it with {&p.b}"),
-    ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::io::stdout;\nfn main() {\n"
+    ("use std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nuse std::io::stdout;\nfn main() {\n"
      "    stdout().writef(f\"hi {Buffer!::new()}\\n\").dispose();\n}\n",
      "5:27: a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that"),
     # A place parameter lent shared is only read: nothing is moved out of it.

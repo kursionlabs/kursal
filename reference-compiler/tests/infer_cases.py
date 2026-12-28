@@ -27,9 +27,9 @@ def methods(source: str, **modules: str) -> dict[str, str]:
 
 
 def chained(source: str) -> dict[str, str]:
-    """`a` depends on `b`, which re-exports the blanket impl's trait from `c`."""
+    """`a` depends on `b`, which re-exports `c`, the module declaring the blanket impl, as `next`."""
     return {"a/kur.toml": manifest("a", ("b",)), "a/lib.kur": source,
-            "b/kur.toml": manifest("b", ("c",)), "b/lib.kur": "use c::Next;\nexport Next;\n",
+            "b/kur.toml": manifest("b", ("c",)), "b/lib.kur": "use c::Next;\nexport Next;\nuse c as next;\nexport next;\n",
             "c/kur.toml": manifest("c"), "c/lib.kur": NEXT + "export Next;\n"}
 
 
@@ -42,14 +42,21 @@ UNSEEN_IMPL = {"a/kur.toml": manifest("a", ("b", "c")), "a/lib.kur": "",
                "c/lib.kur": "use b::Next;\nforall I where Next[I]. exposed impl I { fn twice(self) -> u32 { 0u32 } }\n"}
 
 
-# Method lookup sees the traits, and blanket impls, visible in the calling module.
+# Method lookup sees the traits visible in the calling module, and the blanket impls of the modules it
+# imports or globs.
 VISIBILITY = (
     methods("use package::m::Show;\nfn f(x: u32) -> u32 { x.show() }\n", m=SHOW),
     methods("use package::m::*;\nfn f(x: u32) -> u32 { x.show() }\n", m=SHOW),
     methods("use package::m::Show;\nfn f(x: u32) -> u32 { x.show() }\n", m=SHOW, n=OTHER),
     methods("fn f(x: u32) -> u32 { package::m::Show::show(x) }\n", m=SHOW),
-    methods("use package::m::Next;\nfn f(x: u32) -> u32 { x.twice() }\n", m=NEXT),
-    chained("use b::Next;\nfn f(x: u32) -> u32 { x.twice() }\n"),
+    methods("use package::m;\nfn f(x: u32) -> u32 { x.twice() }\n", m=NEXT),
+    methods("use package::m::*;\nfn f(x: u32) -> u32 { x.twice() }\n", m=NEXT),
+    chained("use b::next;\nfn f(x: u32) -> u32 { x.twice() }\n"),
+    # The traits bounding a blanket impl need not be visible where its module is imported.
+    methods("use package::shapes::Square;\nuse package::shapes;\nfn f(s: Square) -> u32 { s.area() }\n",
+            shapes=("exposed struct Square { side: u32 }\ntrait Sided { fn side(self: Self) -> u32; }\n"
+                      "instance Sided[Square] { fn side(self: Square) -> u32 { self.side } }\n"
+                      "forall S where Sided[S].\nexposed impl S { fn area(self) -> u32 { let n = Sided[S]::side(self); n * n } }\n")),
     # A type parameter's methods are its bounds' first, as `T::show(x)` finds them: another visible trait
     # with the name does not make the call ambiguous, and the bound's trait needs no import.
     methods("use package::m::Show;\nuse package::n::Other;\nforall T where Show[T]. fn f(x: T) -> u32 { x.show() }\n",
@@ -62,13 +69,21 @@ VISIBILITY_ERRORS = (
     (methods("use package::m::Show;\nuse package::n::Other;\nfn f(x: u32) -> u32 { x.show() }\n", m=SHOW, n=OTHER),
      "u32 has several methods named show"),
     (methods("fn f(x: u32) -> u32 { x.twice() }\n", m=NEXT), "u32 has no method twice"),
+    # Importing the bounding trait alone, directly or through a re-export, does not bring the methods.
+    (methods("use package::m::Next;\nfn f(x: u32) -> u32 { x.twice() }\n", m=NEXT),
+     "u32 has no method twice; it is a method of a blanket impl in a::m: import that module"),
+    (chained("use b::Next;\nfn f(x: u32) -> u32 { x.twice() }\n"),
+     "u32 has no method twice; it is a method of a blanket impl in c: import that module"),
     (UNSEEN_IMPL, "u32 has no method twice"),
 )
 
 # What a case that writes an f-string through a domain's context imports: its first three lines.
-CONTEXT = "use std::arena::Domain!;\nuse std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::str::Str;\n"
+CONTEXT = "use std::arena::Domain!;\nuse std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nuse std::str::Str;\n"
 
 INFERENCES = (
+    # A blanket impl's methods are found where its module is imported, under any name, or globbed.
+    'use std::fmt::Write;\nuse std::fmt::writers;\nuse std::buffer::Buffer!;\nfn f() -> Buffer! { Buffer!::new().put("x") }\n',
+    'use std::fmt::writers::*;\nuse std::buffer::Buffer!;\nfn f() -> Buffer! { Buffer!::new().put("x") }\n',
     # A visible trait is a method candidate only where it may hold of the receiver, by heads alone: an
     # instance for its head, or a premise, whose argument's head is still open where the call is.
     "trait A { fn zz(x: Self) -> u32; }\ntrait B { fn zz(x: Self) -> u32; }\nstruct Pt { n: u32 }\nstruct Qt { n: u32 }\ninstance A[Pt] { fn zz(x: Pt) -> u32 { 1u32 } }\ninstance B[Qt] { fn zz(x: Qt) -> u32 { 2u32 } }\nfn f(p: Pt) -> u32 { p.zz() }\nfn g(q: Qt) -> u32 { q.zz() }\n",
@@ -133,7 +148,7 @@ INFERENCES = (
     "forall T. type Pair = (T, T);\nforall T. fn id(x: T) -> T { x }\n"
     "fn g(p: Pair[u32]) -> u64 { let q: Pair[u32] = p; let r = q.0 as u64; let n = core::mem::sizeof[Pair[u8]]();\n"
     "    let t = id[Pair[u8]]((1u8, 2u8)); let c = |x: Pair[u8]| -> Pair[u8] { x }; r + (n as u64) + (c(t).0 as u64) }\n",
-    'use std::iter::{Iterate, range};\nuse std::option::{Option, Result};\nuse std::atomic::Ordering;\nuse std::buffer::Buffer!;\nuse std::fmt::Write;\nfn total(n: u32) -> u32 { var sum = 0u32; var it = range(0usize, 4usize); for i in @it { sum = sum + (i as u32); } sum }\nfn first(o: Option[u32]) -> Option[u32] { let v = o?; Option::Some.(v + 1) }\nfn both(r: Result[u32, bool]) -> Result[(u32, u32), bool] { let v = r?; Result::Ok.((v, v)) }\nfn text(n: u32) -> Buffer! { Buffer!::new().writef(f"n = {n}") }\nfn written(n: u32) -> Buffer! { Buffer!::new().put("n = ").writef(f"{n}") }\nfn atomics(p: *u32) -> u32 { std::atomic::fence(Ordering::SeqCst); let old = unsafe p.fetch_add(1u32, Ordering::Relaxed); let (v, ok) = unsafe p.compare_exchange(old, 2u32, Ordering::SeqCst, Ordering::Relaxed); unsafe p.store(v); std::ptr::store_volatile(p, 3u32); std::ptr::load_volatile(p) }\nfn tag(o: Option[u32]) -> u32 { var x = o; let t = std::mem::enum_variant(@x); let (y, u) = std::mem::enum_variant(x); t + u }\nfn mint() -> exists \'r. std::cap::Brand[\'r] { let exists \'a. w = std::cap::fresh(); pack \'a. w }\nfn use_mint() -> u32 { let exists \'b. w = mint(); let s = std::cap::static_brand(); var q: exists \'c. std::cap::Brand[\'c] = pack \'b. w; 0u32 }\n',
+    'use std::iter::{Iterate, range};\nuse std::option::{Option, Result};\nuse std::atomic::Ordering;\nuse std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nfn total(n: u32) -> u32 { var sum = 0u32; var it = range(0usize, 4usize); for i in @it { sum = sum + (i as u32); } sum }\nfn first(o: Option[u32]) -> Option[u32] { let v = o?; Option::Some.(v + 1) }\nfn both(r: Result[u32, bool]) -> Result[(u32, u32), bool] { let v = r?; Result::Ok.((v, v)) }\nfn text(n: u32) -> Buffer! { Buffer!::new().writef(f"n = {n}") }\nfn written(n: u32) -> Buffer! { Buffer!::new().put("n = ").writef(f"{n}") }\nfn atomics(p: *u32) -> u32 { std::atomic::fence(Ordering::SeqCst); let old = unsafe p.fetch_add(1u32, Ordering::Relaxed); let (v, ok) = unsafe p.compare_exchange(old, 2u32, Ordering::SeqCst, Ordering::Relaxed); unsafe p.store(v); std::ptr::store_volatile(p, 3u32); std::ptr::load_volatile(p) }\nfn tag(o: Option[u32]) -> u32 { var x = o; let t = std::mem::enum_variant(@x); let (y, u) = std::mem::enum_variant(x); t + u }\nfn mint() -> exists \'r. std::cap::Brand[\'r] { let exists \'a. w = std::cap::fresh(); pack \'a. w }\nfn use_mint() -> u32 { let exists \'b. w = mint(); let s = std::cap::static_brand(); var q: exists \'c. std::cap::Brand[\'c] = pack \'b. w; 0u32 }\n',
     'fn apply(f: closure(u32) -> u32, x: u32) -> u32 { f(x) }\nexposed struct P { x: u32, y: u32, z: u8 }\nforall T. exposed struct Box { value: T }\nforall T. impl Box[T] { forall U. fn map(self, u: U) -> (T, U) { (self.value, u) } }\ntrait Size { fn size(x: Self) -> usize; }\ninstance Size[u32] { fn size(x: u32) -> usize { 4usize } }\nforall T where Size[T]. fn size_of(x: T) -> usize { T::size(x) }\nforall T. fn id(x: T) -> T { x }\nfn f(p: P, q: *u32) -> u32 {\n  const K: u32 = 3u32 * 2u32;\n  var { x, ..rest } = p; let r = P.{ x: x + K, ..rest };\n  let a: [u32; 4] = [x, ..]; let [a0, a1, a2, a3] = a;\n  let n = core::mem::sizeof[P]() + size_of(a0); let c = (n as u32) + (r.z as u32);\n  let slot = core::mem::alloca[u32](); unsafe *slot = c; let back = unsafe *slot;\n  let bias = 2u32; let h = id; let i = id[u32](apply(|y: u32| y + bias + back, 1u32));\n  let b = Box[u32]::map[bool](Box.{ value: i }, true);\n  let items = foreach item of (1u32, 2u32) { (item, bias) };\n  let m = match a0 { 0 => 1u32, 1..=3 => 2u32, _ => 3u32 };\n  var v = p; v.x = m; v.y = b.0; v.x + h(v.y)\n}\n',
     "forall T. exposed enum Opt { Some(T), None }\nfn f(n: u32) -> u32 { let o: Opt[u32] = Opt::None; var k = n; while k > 0u32 { k = k - 1u32; if k == 3u32 { return k; } } var q = Opt::Some.(k); let w = match @q { Opt::Some(v) => v, Opt::None => 0u32 }; let pk: exists 'x. Opt[u32] = pack 'static. q; w }\n",
     *VISIBILITY,
@@ -276,7 +291,7 @@ INFERENCES = (
     "forall U. fn leaf(x: (U, u8)) -> (U, u8) { need(x) }\n",
     # A literal is text, `Str['static]`; a byte slice is seen as text of its domain by `as_str`; a
     # `Str['static]` in an f-string is written as the literal text around it is.
-    "use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::slice::Slice;\nuse std::str::Str;\n"
+    "use std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nuse std::slice::Slice;\nuse std::str::Str;\n"
     "forall 'k. fn view(bytes: Slice[u8, 'k]) -> Str['k] { bytes.as_str() }\n"
     "fn literal() -> Str['static] { let s: Str['static] = \"lit\"; s }\n"
     "fn hello(name: Str['static]) -> Buffer! { var lent = name; Buffer!::new().writef(f\"hello, {name}{&lent}{\"!\"}\") }\n",
@@ -354,6 +369,9 @@ INFERENCES = (
 )
 
 INFER_ERRORS = (
+    # Importing a member of the module that declares a blanket impl does not bring its methods.
+    ('use std::fmt::Write;\nuse std::buffer::Buffer!;\nfn f() -> Buffer! { Buffer!::new().put("x") }\n',
+     "3:21: BufferIn!['static] has no method put; it is a method of a blanket impl in core::fmt: import that module"),
     # No trait with a `zz` may hold of `u32`.
     ("trait A { fn zz(x: Self) -> u32; }\ntrait B { fn zz(x: Self) -> u32; }\nstruct Pt { n: u32 }\nstruct Qt { n: u32 }\ninstance A[Pt] { fn zz(x: Pt) -> u32 { 1u32 } }\ninstance B[Qt] { fn zz(x: Qt) -> u32 { 2u32 } }\nfn f(x: u32) -> u32 { x.zz() }\n", "7:23: u32 has no method zz"),
     # The scrutinee's type, known only after the match, still decides its labels and payloads; and a
@@ -398,7 +416,7 @@ INFER_ERRORS = (
       "mystd/kur.toml": manifest("mystd"), "mystd/lib.kur": "export package::str;\n",
       "mystd/str.kur": "forall 'k. exposed struct Str { n: usize }\n"}, "a string literal needs package core in the build"),
     # An f-string lends a place, `{&x}`, and formats a value, `{e}`: no temporary is lent in one.
-    ('use std::io::stdout;\nuse std::fmt::Write;\nfn g() -> u32 { 3u32 }\n'
+    ('use std::io::stdout;\nuse std::fmt::Write; use std::fmt::writers;\nfn g() -> u32 { 3u32 }\n'
      'fn main() -> i32 {\n    let out = stdout().writef(f"{&(g())}");\n    out.dispose().ignore();\n    0i32\n}\n',
      "5:34: {&x} in an f-string lends a place; write {e} to format a value"),
     # A for loop lends an iterator in a place, as any lend outside a call argument does.
@@ -415,7 +433,7 @@ INFER_ERRORS = (
      "an @ parameter takes `@place`"),
     ("exposed enum E { A(u32), B }\nfn f(e: E) -> u32 { match &e { E::A(n) => { n = 2u32; n }, E::B => 0u32 } }\n",
      "n is not mutable"),
-    ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nfn f(x: u32) -> u32 { let b = Buffer!::new().writef(f\"{@x}\"); b.dispose(); 0u32 }\n",
+    ("use std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nfn f(x: u32) -> u32 { let b = Buffer!::new().writef(f\"{@x}\"); b.dispose(); 0u32 }\n",
      "an f-string lends what it formats shared: {&x}"),
     # An f-string is lent to a call, as a closure, and a writer writes it; a part that names a lent closure is
     # called `f(&cx, out)`.
@@ -423,7 +441,7 @@ INFER_ERRORS = (
      "1:31: an f-string is a closure lent to a call: pass it as an argument, out.writef(f\"...\")"),
     ("use std::buffer::Buffer!;\nfn keep(b: Buffer!) -> Buffer! { b }\nfn f(n: u32) -> Buffer! { keep(f\"{n}\") }\n",
      "3:27: an f-string is a closure lent to the call, and this parameter takes none: write it into a value, Buffer!::new().writef(f\"...\")"),
-    ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nfn g(&m: closure(u32) -> u32) -> Buffer! { Buffer!::new().writef(f\"{m}\") }\n",
+    ("use std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nfn g(&m: closure(u32) -> u32) -> Buffer! { Buffer!::new().writef(f\"{m}\") }\n",
      "{m} in an f-string is called m(&cx, out): it takes the context lent & and the writer, and returns the writer"),
     (CONTEXT + "forall 'k. fn f(@cx: Domain!['k], s: Str['k]) -> Buffer! {\n"
      "    f\"{s}\".write(&cx, Buffer!::new())\n}\n",
@@ -514,11 +532,11 @@ INFER_ERRORS = (
      'fn f() -> i32 { let g = Box::get[i32]; g(Box.{ value: 7i32 }) }\n', 'get takes 0 type arguments'),
     ('forall T. exposed struct Box { value: T }\nforall T. impl Box[T] { forall U. fn put(self: Box[T], u: U) -> U { u } }\n'
      'fn f() -> u8 { Box[i32]::put[i32, u8](Box.{ value: 1i32 }, 2u8) }\n', 'put takes 1 type argument'),
-    ('use std::buffer::Buffer!;\nuse std::fmt::Write;\nfn f(x: *u8) -> Buffer! { Buffer!::new().writef(f"x = {x}") }\n', "no instance of Format[*u8, BufferIn!['static], ()]"),
+    ('use std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nfn f(x: *u8) -> Buffer! { Buffer!::new().writef(f"x = {x}") }\n', "no instance of Format[*u8, BufferIn!['static], ()]"),
     # Branded text is read through its domain's context; `.writef(f"...")` lends `()`, which reads only 'static.
-    ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::str::Str;\nforall 'k. fn f(s: Str['k]) -> Buffer! { Buffer!::new().writef(f\"{s}\") }\n",
+    ("use std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nuse std::str::Str;\nforall 'k. fn f(s: Str['k]) -> Buffer! { Buffer!::new().writef(f\"{s}\") }\n",
      "brand mismatch: 'static and 'k"),
-    ('use std::buffer::Buffer!;\nuse std::fmt::Write;\nforall T. fn f(x: T) -> Buffer! { Buffer!::new().writef(f"{x}") }\n', "no instance of Format[T, BufferIn!['static], ()]"),
+    ('use std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nforall T. fn f(x: T) -> Buffer! { Buffer!::new().writef(f"{x}") }\n', "no instance of Format[T, BufferIn!['static], ()]"),
     # A literal is read-only text, not a byte slice: nothing writes through a `Str`, which hands out no `Ref`,
     # is no `Slice`, and is built only by its own module.
     ("use std::slice::Slice;\nfn f() -> Slice[u8, 'static] { \"x\" }\n", "2:30: type mismatch: Str['static] and Slice[u8, 'static]"),
@@ -791,12 +809,12 @@ INFER_ERRORS = (
       "a/shapes.kur": "exposed struct Square { side: u32 }\ntrait Area { fn area(self: Self) -> u32; }\n"
                       "instance Area[Square] { fn area(self: Square) -> u32 { self.side } }\n"},
      "3:26: Square has no method area; the trait Area provides it, import it"),
-    # A blanket impl's method names the trait that bounds the impl.
-    ({"a/kur.toml": manifest("a"), "a/lib.kur": "use package::shapes::Square;\nuse package::shapes;\nfn f(s: Square) -> u32 { s.area() }\n",
+    # A blanket impl's method names the module to import.
+    ({"a/kur.toml": manifest("a"), "a/lib.kur": "use package::shapes::Square;\nfn f(s: Square) -> u32 { s.area() }\n",
       "a/shapes.kur": "exposed struct Square { side: u32 }\ntrait Sided { fn side(self: Self) -> u32; }\n"
                       "instance Sided[Square] { fn side(self: Square) -> u32 { self.side } }\n"
                       "forall S where Sided[S].\nexposed impl S { fn area(self) -> u32 { let n = Sided[S]::side(self); n * n } }\n"},
-     "3:26: Square has no method area; the trait Sided provides it, import it"),
+     "2:26: Square has no method area; it is a method of a blanket impl in a::shapes: import that module"),
     # A closure that captures is passed where it is written; a closure lent & only reads what it captures, and
     # one lent &mut lends a linear capture &mut.
     ('fn f() -> u32 { let n = 3u32; let g = |x: u32| x + n; 0u32 }\n', '1:39: a closure that captures is written where it is passed, as a call argument; it cannot be bound, stored or returned'),
