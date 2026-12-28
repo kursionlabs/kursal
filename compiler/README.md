@@ -1191,14 +1191,13 @@ These are the places where Kursal differs from what one might expect.
 - **What `&` lends.** `&` and `@` bind tighter than a method call and lend a place path: `&x`, `&x.f`,
   `&(p.0).1`, a parenthesized place being still a place, or a raw pointer's target, `unsafe &*p`. A
   method call lends its receiver with the mark on the dot, `x.&m()` and `x.f.@m().n()` lending `x` and
-  `x.f` to `m`; a mark in front of a method call is an error that points to the dot (`a receiver is lent
-  on the dot`), as is the old `&mut` (`an exclusive lend is written `@``). A call argument to an `&` parameter may instead be a temporary that holds a
-  value: a literal, `&"text"` or `&7u32`, or a whole parenthesized group, `&(f(x))` or `&(a + 1u32)`; so
-  `&(x.m())` lends `m`'s result where `x.&m()` lends `x`, and `&(x.&m())` lends the result of a call that
-  lends `x`. A temporary is lent shared only and holds a `Copy` value (`a temporary lent shared must be
-  Copy; ...`); a linear value is bound first and its place lent. A group followed by a method call,
-  `(e).&m()`, lends neither and is an error. A local's type may mention a generic brand or `'static`,
-  which is in scope everywhere, so a `Str['static]` literal can be lent.
+  `x.f` to `m`. A call argument to an `&` parameter may instead be a temporary that holds the value of
+  any other expression: `&"text"`, `&7u32`, `&f(x)`, `&(a + 1u32)`; so `&x.m()` lends `m`'s result where
+  `x.&m()` lends `x`, and `&x.&m()` lends the result of a call that lends `x`. A temporary is lent shared
+  only and holds a `Copy` value (`a temporary lent shared must be Copy; ...`); a linear value is bound
+  first and its place lent. A lend in parentheses followed by a method call, `(&x).m()`, lends nothing
+  and is an error. A local's type may mention a generic brand or `'static`, which is in scope
+  everywhere, so a `Str['static]` literal can be lent.
 - **Only a `var` is lent `@` or assigned.** The root of a place that is lent `@` (`@x`,
   `@x.f`, `x.@m()`, `f(@x)`, `match @x`, `for v in @it`)
   or assigned is a `var`, an `@` place parameter (`@x: T`, `@self`), or a binder of a case

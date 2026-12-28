@@ -1714,7 +1714,6 @@ SYNTAX_ERRORS = (
     "forall T. const N: u32 = 1u32;",
     "fn f() -> Point { Point { x: 1u32 } }",
     "fn f(x: @u32) {}",
-    "fn f() { let (x) = g(); }",
     "fn f() -> u32 { match x { _ => 1u32, A => 2u32 } }",
     "fn f() -> u32 { 1u32 < 2u32 < 3u32 }",
     "fn f() { let s = f\"a } b\"; }",

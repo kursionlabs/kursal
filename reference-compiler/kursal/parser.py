@@ -907,6 +907,8 @@ class Parser:
         if self.eat(")"):
             return S.PTuple(())
         first = self.pattern()
+        if self.eat(")"):                   # `(p)` is `p`, as `(e)` is `e`
+            return first
         self.expect(",")
         return S.PTuple((first, *self.list_until(")", self.pattern)))
 
@@ -1132,9 +1134,9 @@ class Parser:
             if op in S.LENDS and self.k in ("|", "||"):
                 # `&|x| e`, `@|| e`: a closure lent to the call it is an argument of
                 e = S.Unary(op, self.closure(), start)
-            elif (op in S.LENDS or op == "-") and self.k == "(":
-                # `&(e)...`: the group is recorded, since it decides what the lend is (`infer.lend_kind`); and
-                # `-(e)`, since a minus is part of a number literal only when written right before it
+            elif op == "-" and self.k == "(":
+                # `-(e)...`: the group is recorded, since a minus is part of a number literal only when written
+                # right before it
                 group = self.atom()
                 e = S.Unary(op, self.postfix(group), start)
                 e.group = group
