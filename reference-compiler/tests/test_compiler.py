@@ -3762,6 +3762,43 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
             self.assertNotIn(name, search, name)
             self.assertNotIn(name, index, name)
 
+    def test_doc_links_no_unexported_root_type(self):
+        """A signature naming a type of the package root that the root does not export shows its name
+        without a link, since that type has no page."""
+        with tempfile.TemporaryDirectory() as directory:
+            package, src = Path(directory) / "gizmo", Path(directory) / "site"
+            write_files(package, {
+                "kur.toml": manifest("gizmo"),
+                "lib.kur": """\
+//! Tokens.
+
+/// Kept to the package root.
+struct Token {
+    n: u32,
+}
+
+/// A public one.
+struct Shown {
+    n: u32,
+}
+
+/// Makes a token.
+fn make(s: Shown) -> Token {
+    Token.{ n: s.n }
+}
+
+export make;
+export Shown;
+""",
+            })
+            result = self.run_compiler("doc", str(package), "-o", str(src))
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            index = page_body(src / "gizmo/index.md")
+            self.assertFalse((src / "gizmo/struct.Token.html").exists() or (src / "gizmo/struct.Token.md").exists())
+        self.assertIn('href="struct.Shown.html">Shown</a>', index)
+        self.assertIn("Token", index)
+        self.assertNotIn("struct.Token", index)
+
     def test_doc_above_attributes(self):
         """A declaration's `///` lines may stand above its attributes, which neither its documentation nor
         its signature shows; a plain comment between them still ends the documentation."""
