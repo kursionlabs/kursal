@@ -1074,6 +1074,8 @@ class Parser:
 
     def lit_value(self) -> S.Lit:
         negative = bool(self.eat("-"))
+        if negative and self.k == "BYTE":
+            self.fail("a byte literal takes no minus")
         if self.k not in ("INT", "BYTE"):
             self.fail()
         value = self.literal()
@@ -1134,6 +1136,8 @@ class Parser:
             if op in S.LENDS and self.k in ("|", "||"):
                 # `&|x| e`, `@|| e`: a closure lent to the call it is an argument of
                 e = S.Unary(op, self.closure(), start)
+            elif op == "-" and self.k == "BYTE":
+                self.fail("a byte literal takes no minus")
             elif op == "-" and self.k == "(":
                 # `-(e)...`: the group is recorded, since a minus is part of a number literal only when written
                 # right before it

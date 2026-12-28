@@ -452,5 +452,18 @@ class FloatTextTests(unittest.TestCase):
                          "1.4142135 1068827891 4 -0 true")
 
 
+    def test_negation(self):
+        # A minus flips the sign bit and nothing else, a NaN's and a zero's included: IEEE negation.
+        self.expect('''use std::io::printf;
+
+            fn flip(x: f64) -> f64 { -x }
+            fn flip32(x: f32) -> f32 { -x }
+            fn main() -> i32 {
+                let a = (flip(f64::NAN).to_bits(), flip(flip(f64::NAN)).to_bits(), flip(0.0f64), flip(-0.0f64), flip(1.5f64));
+                let b = (flip32(f32::NAN).to_bits(), flip32(0.0f32), flip32(2.5f32));
+                printf(f"{a.0} {a.1} {a.2} {a.3} {a.4}|{b.0} {b.1} {b.2}");
+                0i32
+            }''', stdout="18444492273895866368 9221120237041090560 -0 0 -1.5|4290772992 -0 -2.5")
+
 if __name__ == "__main__":
     unittest.main()

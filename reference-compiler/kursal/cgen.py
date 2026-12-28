@@ -1544,6 +1544,10 @@ class Backend:
         suffix = "f" if self.shape(self.type_of(a[0].text)) == Prim("f32") else ""
         self.line(f"{dst} = __builtin_sqrt{suffix}({self.value_name(a[0].text)});")
 
+    def emit_fneg(self, instr: Instr) -> None:
+        """IEEE negation: the sign flipped, a NaN's and a zero's too."""
+        self.line(f"{self.destination(instr)} = -{self.value_name(instr.args[0].text)};")
+
     def emit_ptr_load(self, instr: Instr) -> None:
         self.line(f"{self.destination(instr)} = *{self.value_name(instr.args[0].text)};")
 
@@ -2281,6 +2285,7 @@ EMITTERS: dict[Operation, Callable[[Backend, Instr], None]] = {
     Op.DATA: Backend.emit_data_address,
     Op.TRAP: Backend.emit_trap,
     FloatOp.SQRT: Backend.emit_sqrt,
+    FloatOp.FNEG: Backend.emit_fneg,
     Op.PACK: Backend.emit_unchanged,
     Op.OPEN: Backend.emit_unchanged,
     Op.PTR_LOAD: Backend.emit_ptr_load,

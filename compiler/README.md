@@ -859,6 +859,9 @@ builtin: it takes an `f32` or `f64` and gives one of the same type, correctly ro
 passes `-fno-math-errno`, so nothing calls the C library's `sqrt` to set `errno` for a negative
 operand, and no program needs `-lm` for it.
 
+A minus before a float is `fneg`, IEEE negation: the C is `-x`, which flips the sign bit and nothing
+else, a NaN's and a zero's included, where `x * -1.0` may keep a NaN's sign.
+
 A division or remainder is never left out as dead (see "The C backend"): its trap happens wherever
 the operation is evaluated, whether or not its result is read.
 

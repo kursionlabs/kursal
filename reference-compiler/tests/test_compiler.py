@@ -1794,6 +1794,9 @@ SYNTAX_ERRORS = (
     "exposed enum F { A, B }\nfn f(x: F) -> u32 { match x { F::A() => 1u32, F::B => 2u32 } }\n",
     "forall T, where Copy[T]. fn f(a: T) {}\n",
     "#[inline()] fn f() {}\n",
+    # A minus is part of an integer or a float literal, never of a byte literal.
+    "fn f() -> u8 { -b'a' }\n",
+    "fn f(x: u8) -> u32 { match x { -b'a' => 1u32, _ => 0u32 } }\n",
 )
 
 KURS_ERRORS = (
