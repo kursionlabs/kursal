@@ -1220,7 +1220,9 @@ These are the places where Kursal differs from what one might expect.
   and neither assigns `x` nor lends it `@` (`'x' is lent shared (&) by the match at 4:5 and cannot
   be moved out of`); `match x` takes the value, and `match @x` changes it in place. Two `&` lends of one
   call may overlap only where they are `Copy`. Operands run left to right: a plain read beside a lend of
-  the same place reads it where it stands (`add(n, bump(@n))` reads `n`, then bumps it), and a closure
+  the same place reads it where it stands (`add(n, bump(@n))` reads `n`, then bumps it), while the
+  places the call lends, its receiver included, are lent when the call runs, after every operand
+  (`rd(&n, bump(@n))` and `v.@get(bump(@v.n))` see the bumped value); and a closure
   argument reads what it captures by value when it is made, all of it passed by value and the `Copy`
   captures its body only reads lent, so a later operand or the call changes none of those copies. A
   place moved by one operand must be given a value again before another lends it (`value 't' has been
