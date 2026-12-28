@@ -1292,8 +1292,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         s = self.types.shape(ty)
         assert isinstance(s, C.Prim)
         if s.name in C.FLOATS:
-            minus = self.emit(C.Op.CONST, ty, ty=ty, lit="-1.0")
-            return self.emit(C.ArithOp.MUL, ty, (v, minus))
+            return self.emit(C.FloatOp.FNEG, ty, (v,))
         zero = self.emit(C.Op.CONST, ty, ty=ty, lit="0")
         return self.emit(C.ArithOp.SUB, ty, (zero, v))
 

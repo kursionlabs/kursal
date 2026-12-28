@@ -369,8 +369,9 @@ class BitCountOp(enum.Enum):
 
 
 class FloatOp(enum.Enum):
-    """The float builtins."""
+    """The float operations: the builtin `sqrt`, and `fneg`, which a minus before a float lowers to."""
     SQRT = "sqrt"
+    FNEG = "fneg"
 
     @property
     def text(self) -> str:
