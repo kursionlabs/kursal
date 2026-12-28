@@ -953,6 +953,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
     def declare(self, bid: BindingId, name: str, ty: C.Type, value: str) -> None:
         """Keep a Copy local in SSA when no use needs its address."""
         ty = self.substitute_type(ty)
+        if name.startswith(S.UNNAMED) and not self.copy(ty):
+            fail("_ cannot discard a linear value", self.pos)
         if isinstance(bid, int) and bid not in self.lowering.required_places and not self.open_brands and self.copy(ty):
             slot = str(bid)
             self.bindings[bid] = Binding(name, ty, slot=slot)

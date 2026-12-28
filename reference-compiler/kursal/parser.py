@@ -531,7 +531,7 @@ class Parser:
             if not out and self.eat("self"):                 # `self` only first
                 param = S.Param("self", self.type() if self.eat(":") else None, lend)
             else:
-                name = self.name()
+                name = self.value_binder(len(out))
                 self.expect(":")
                 param = S.Param(name, self.ptype(), lend)
             param.pos = start
@@ -1009,11 +1009,11 @@ class Parser:
             cond = self.oexpr()
             return S.While(cond, self.block(), start)
         if k == "for":
-            name = self.name()
+            name = self.value_binder(0)
             self.expect("in")
             iterator = self.oexpr()
             return S.For(name, iterator, self.block(), start)
-        name = self.name()                                    # foreach
+        name = self.value_binder(0)                           # foreach
         binder = self.name() if self.eat(":") else None
         self.expect("of")
         source = self.oexpr()
@@ -1058,6 +1058,13 @@ class Parser:
             binders = tuple(self.list_until(")", self.binder))
         return S.Case("variant", path, binders, pos=start)
 
+    def value_binder(self, index: int) -> str:
+        """A parameter's or a loop's binder: a name, or `_`, which binds `_#index`, a name no source writes,
+        so that no two binders of one list share one."""
+        if self.eat("_"):
+            return f"{S.UNNAMED}{index}"
+        return self.name()
+
     def binder(self) -> str:
         if self.k == "_":
             return self.next().text
@@ -1074,12 +1081,13 @@ class Parser:
         return value
 
     def closure(self) -> S.Closure:
-        start, params = self.pos(), []
+        start = self.pos()
+        params: list[tuple[str, str, Optional[S.Type]]] = []
         if not self.eat("||"):
             self.expect("|")
             while self.k != "|":
                 lend = self.lend_mode()
-                name = self.name()
+                name = self.value_binder(len(params))
                 params.append((lend, name, self.ptype() if self.eat(":") else None))
                 if not self.eat(","):
                     break
