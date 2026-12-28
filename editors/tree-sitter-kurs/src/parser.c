@@ -9,9 +9,9 @@
 #define LANGUAGE_VERSION 15
 #define STATE_COUNT 22
 #define LARGE_STATE_COUNT 21
-#define SYMBOL_COUNT 126
+#define SYMBOL_COUNT 127
 #define ALIAS_COUNT 0
-#define TOKEN_COUNT 115
+#define TOKEN_COUNT 116
 #define EXTERNAL_TOKEN_COUNT 0
 #define FIELD_COUNT 0
 #define MAX_ALIAS_SEQUENCE_LENGTH 3
@@ -130,21 +130,22 @@ enum ts_symbol_identifiers {
   anon_sym_PIPE = 108,
   anon_sym_STAR = 109,
   anon_sym_AMP = 110,
-  anon_sym_BANG = 111,
-  anon_sym__ = 112,
-  anon_sym_SLASH = 113,
-  sym_comment = 114,
-  sym_source_file = 115,
-  sym__item = 116,
-  sym_brace_group = 117,
-  sym_paren_group = 118,
-  sym_bracket_group = 119,
-  sym_keyword = 120,
-  sym_instruction = 121,
-  sym_primitive_type = 122,
-  sym_boolean = 123,
-  sym_operator = 124,
-  aux_sym_source_file_repeat1 = 125,
+  anon_sym_AT = 111,
+  anon_sym_BANG = 112,
+  anon_sym__ = 113,
+  anon_sym_SLASH = 114,
+  sym_comment = 115,
+  sym_source_file = 116,
+  sym__item = 117,
+  sym_brace_group = 118,
+  sym_paren_group = 119,
+  sym_bracket_group = 120,
+  sym_keyword = 121,
+  sym_instruction = 122,
+  sym_primitive_type = 123,
+  sym_boolean = 124,
+  sym_operator = 125,
+  aux_sym_source_file_repeat1 = 126,
 };
 
 static const char * const ts_symbol_names[] = {
@@ -259,6 +260,7 @@ static const char * const ts_symbol_names[] = {
   [anon_sym_PIPE] = "|",
   [anon_sym_STAR] = "*",
   [anon_sym_AMP] = "&",
+  [anon_sym_AT] = "@",
   [anon_sym_BANG] = "!",
   [anon_sym__] = "_",
   [anon_sym_SLASH] = "/",
@@ -388,6 +390,7 @@ static const TSSymbol ts_symbol_map[] = {
   [anon_sym_PIPE] = anon_sym_PIPE,
   [anon_sym_STAR] = anon_sym_STAR,
   [anon_sym_AMP] = anon_sym_AMP,
+  [anon_sym_AT] = anon_sym_AT,
   [anon_sym_BANG] = anon_sym_BANG,
   [anon_sym__] = anon_sym__,
   [anon_sym_SLASH] = anon_sym_SLASH,
@@ -850,6 +853,10 @@ static const TSSymbolMetadata ts_symbol_metadata[] = {
     .visible = true,
     .named = false,
   },
+  [anon_sym_AT] = {
+    .visible = true,
+    .named = false,
+  },
   [anon_sym_BANG] = {
     .visible = true,
     .named = false,
@@ -952,7 +959,7 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
     case 0:
       if (eof) ADVANCE(19);
       ADVANCE_MAP(
-        '!', 51,
+        '!', 52,
         '"', 1,
         '%', 13,
         '&', 50,
@@ -963,10 +970,11 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
         ',', 20,
         '-', 8,
         '.', 22,
-        '/', 52,
+        '/', 53,
         ':', 23,
         ';', 21,
         '=', 44,
+        '@', 51,
         '[', 28,
         ']', 29,
         '{', 24,
@@ -1222,16 +1230,19 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
           ('a' <= lookahead && lookahead <= 'z')) ADVANCE(32);
       END_STATE();
     case 51:
-      ACCEPT_TOKEN(anon_sym_BANG);
+      ACCEPT_TOKEN(anon_sym_AT);
       END_STATE();
     case 52:
-      ACCEPT_TOKEN(anon_sym_SLASH);
-      if (lookahead == '/') ADVANCE(53);
+      ACCEPT_TOKEN(anon_sym_BANG);
       END_STATE();
     case 53:
+      ACCEPT_TOKEN(anon_sym_SLASH);
+      if (lookahead == '/') ADVANCE(54);
+      END_STATE();
+    case 54:
       ACCEPT_TOKEN(sym_comment);
       if (lookahead != 0 &&
-          lookahead != '\n') ADVANCE(53);
+          lookahead != '\n') ADVANCE(54);
       END_STATE();
     default:
       return false;
@@ -2506,6 +2517,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(1),
     [anon_sym_STAR] = ACTIONS(1),
     [anon_sym_AMP] = ACTIONS(1),
+    [anon_sym_AT] = ACTIONS(1),
     [anon_sym_BANG] = ACTIONS(1),
     [anon_sym__] = ACTIONS(1),
     [anon_sym_SLASH] = ACTIONS(1),
@@ -2631,6 +2643,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(27),
     [anon_sym_STAR] = ACTIONS(27),
     [anon_sym_AMP] = ACTIONS(25),
+    [anon_sym_AT] = ACTIONS(27),
     [anon_sym_BANG] = ACTIONS(27),
     [anon_sym__] = ACTIONS(25),
     [anon_sym_SLASH] = ACTIONS(25),
@@ -2758,6 +2771,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(61),
     [anon_sym_STAR] = ACTIONS(61),
     [anon_sym_AMP] = ACTIONS(58),
+    [anon_sym_AT] = ACTIONS(61),
     [anon_sym_BANG] = ACTIONS(61),
     [anon_sym__] = ACTIONS(58),
     [anon_sym_SLASH] = ACTIONS(58),
@@ -2882,6 +2896,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(27),
     [anon_sym_STAR] = ACTIONS(27),
     [anon_sym_AMP] = ACTIONS(25),
+    [anon_sym_AT] = ACTIONS(27),
     [anon_sym_BANG] = ACTIONS(27),
     [anon_sym__] = ACTIONS(25),
     [anon_sym_SLASH] = ACTIONS(25),
@@ -3006,6 +3021,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(27),
     [anon_sym_STAR] = ACTIONS(27),
     [anon_sym_AMP] = ACTIONS(25),
+    [anon_sym_AT] = ACTIONS(27),
     [anon_sym_BANG] = ACTIONS(27),
     [anon_sym__] = ACTIONS(25),
     [anon_sym_SLASH] = ACTIONS(25),
@@ -3130,6 +3146,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(27),
     [anon_sym_STAR] = ACTIONS(27),
     [anon_sym_AMP] = ACTIONS(25),
+    [anon_sym_AT] = ACTIONS(27),
     [anon_sym_BANG] = ACTIONS(27),
     [anon_sym__] = ACTIONS(25),
     [anon_sym_SLASH] = ACTIONS(25),
@@ -3254,6 +3271,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(27),
     [anon_sym_STAR] = ACTIONS(27),
     [anon_sym_AMP] = ACTIONS(25),
+    [anon_sym_AT] = ACTIONS(27),
     [anon_sym_BANG] = ACTIONS(27),
     [anon_sym__] = ACTIONS(25),
     [anon_sym_SLASH] = ACTIONS(25),
@@ -3378,6 +3396,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(27),
     [anon_sym_STAR] = ACTIONS(27),
     [anon_sym_AMP] = ACTIONS(25),
+    [anon_sym_AT] = ACTIONS(27),
     [anon_sym_BANG] = ACTIONS(27),
     [anon_sym__] = ACTIONS(25),
     [anon_sym_SLASH] = ACTIONS(25),
@@ -3502,6 +3521,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(27),
     [anon_sym_STAR] = ACTIONS(27),
     [anon_sym_AMP] = ACTIONS(25),
+    [anon_sym_AT] = ACTIONS(27),
     [anon_sym_BANG] = ACTIONS(27),
     [anon_sym__] = ACTIONS(25),
     [anon_sym_SLASH] = ACTIONS(25),
@@ -3626,6 +3646,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(27),
     [anon_sym_STAR] = ACTIONS(27),
     [anon_sym_AMP] = ACTIONS(25),
+    [anon_sym_AT] = ACTIONS(27),
     [anon_sym_BANG] = ACTIONS(27),
     [anon_sym__] = ACTIONS(25),
     [anon_sym_SLASH] = ACTIONS(25),
@@ -3743,6 +3764,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(94),
     [anon_sym_STAR] = ACTIONS(94),
     [anon_sym_AMP] = ACTIONS(96),
+    [anon_sym_AT] = ACTIONS(94),
     [anon_sym_BANG] = ACTIONS(94),
     [anon_sym__] = ACTIONS(96),
     [anon_sym_SLASH] = ACTIONS(96),
@@ -3860,6 +3882,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(98),
     [anon_sym_STAR] = ACTIONS(98),
     [anon_sym_AMP] = ACTIONS(100),
+    [anon_sym_AT] = ACTIONS(98),
     [anon_sym_BANG] = ACTIONS(98),
     [anon_sym__] = ACTIONS(100),
     [anon_sym_SLASH] = ACTIONS(100),
@@ -3977,6 +4000,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(102),
     [anon_sym_STAR] = ACTIONS(102),
     [anon_sym_AMP] = ACTIONS(104),
+    [anon_sym_AT] = ACTIONS(102),
     [anon_sym_BANG] = ACTIONS(102),
     [anon_sym__] = ACTIONS(104),
     [anon_sym_SLASH] = ACTIONS(104),
@@ -4094,6 +4118,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(106),
     [anon_sym_STAR] = ACTIONS(106),
     [anon_sym_AMP] = ACTIONS(108),
+    [anon_sym_AT] = ACTIONS(106),
     [anon_sym_BANG] = ACTIONS(106),
     [anon_sym__] = ACTIONS(108),
     [anon_sym_SLASH] = ACTIONS(108),
@@ -4211,6 +4236,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(110),
     [anon_sym_STAR] = ACTIONS(110),
     [anon_sym_AMP] = ACTIONS(112),
+    [anon_sym_AT] = ACTIONS(110),
     [anon_sym_BANG] = ACTIONS(110),
     [anon_sym__] = ACTIONS(112),
     [anon_sym_SLASH] = ACTIONS(112),
@@ -4328,6 +4354,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(114),
     [anon_sym_STAR] = ACTIONS(114),
     [anon_sym_AMP] = ACTIONS(116),
+    [anon_sym_AT] = ACTIONS(114),
     [anon_sym_BANG] = ACTIONS(114),
     [anon_sym__] = ACTIONS(116),
     [anon_sym_SLASH] = ACTIONS(116),
@@ -4445,6 +4472,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(118),
     [anon_sym_STAR] = ACTIONS(118),
     [anon_sym_AMP] = ACTIONS(120),
+    [anon_sym_AT] = ACTIONS(118),
     [anon_sym_BANG] = ACTIONS(118),
     [anon_sym__] = ACTIONS(120),
     [anon_sym_SLASH] = ACTIONS(120),
@@ -4562,6 +4590,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(122),
     [anon_sym_STAR] = ACTIONS(122),
     [anon_sym_AMP] = ACTIONS(124),
+    [anon_sym_AT] = ACTIONS(122),
     [anon_sym_BANG] = ACTIONS(122),
     [anon_sym__] = ACTIONS(124),
     [anon_sym_SLASH] = ACTIONS(124),
@@ -4679,6 +4708,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(126),
     [anon_sym_STAR] = ACTIONS(126),
     [anon_sym_AMP] = ACTIONS(128),
+    [anon_sym_AT] = ACTIONS(126),
     [anon_sym_BANG] = ACTIONS(126),
     [anon_sym__] = ACTIONS(128),
     [anon_sym_SLASH] = ACTIONS(128),
@@ -4796,6 +4826,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(130),
     [anon_sym_STAR] = ACTIONS(130),
     [anon_sym_AMP] = ACTIONS(132),
+    [anon_sym_AT] = ACTIONS(130),
     [anon_sym_BANG] = ACTIONS(130),
     [anon_sym__] = ACTIONS(132),
     [anon_sym_SLASH] = ACTIONS(132),
@@ -4913,6 +4944,7 @@ static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
     [anon_sym_PIPE] = ACTIONS(134),
     [anon_sym_STAR] = ACTIONS(134),
     [anon_sym_AMP] = ACTIONS(136),
+    [anon_sym_AT] = ACTIONS(134),
     [anon_sym_BANG] = ACTIONS(134),
     [anon_sym__] = ACTIONS(136),
     [anon_sym_SLASH] = ACTIONS(136),
