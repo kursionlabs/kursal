@@ -1118,7 +1118,7 @@ impl Parser['k] {
                 let ty = if self.eat(@cx, ":") { Option::Some.(self.ty(@cx)) } else { Option::None };
                 out.push(@cx, S::Param.{ name: Str::from_static(&cx, "self"), ty, lend, pos: start });
             } else {
-                let name = self.name(@cx);
+                let name = self.value_binder(@cx, out.len(&cx));
                 let unit = self.expect(@cx, ":");
                 out.push(@cx, S::Param.{ name, ty: Option::Some.(self.ptype(@cx)), lend, pos: start });
             }
@@ -1744,14 +1744,14 @@ impl Parser['k] {
             return Expr::While.(S::While.{ id: self.id(@cx), cond: ref_in(@cx, cond), body, pos: start });
         }
         if k.is(&cx, "for") {
-            let name = self.name(@cx);
+            let name = self.value_binder(@cx, 0usize);
             let unit = self.expect(@cx, "in");
             let iterator = self.oexpr(@cx);
             let body = self.block(@cx);
             return Expr::For.(S::For.{ id: self.id(@cx), name, iterator: ref_in(@cx, iterator), body, pos: start });
         }
         // foreach
-        let name = self.name(@cx);
+        let name = self.value_binder(@cx, 0usize);
         let binder = if self.eat(@cx, ":") { Option::Some.(self.name(@cx)) } else { Option::None };
         let unit = self.expect(@cx, "of");
         let source = self.oexpr(@cx);
@@ -1834,6 +1834,15 @@ impl Parser['k] {
         S::Lit.{ negative, ..rest }
     }
 
+    // A parameter's or a loop's binder: a name, or `_`, which binds `_#index`, a name no source writes,
+    // so that no two binders of one list share one.
+    fn value_binder(self, @cx: Domain!['k], index: usize) -> Str['k] {
+        if self.eat(@cx, "_") {
+            return Buffer!::new().put(S::UNNAMED).put(index).save(@cx);
+        }
+        self.name(@cx)
+    }
+
     fn closure_expr(self, @cx: Domain!['k]) -> Expr['k] {
         let start = self.pos(&cx);
         let params: ArenaVec[S::ClosureParam['k], 'k] = ArenaVec::new(@cx);
@@ -1842,7 +1851,7 @@ impl Parser['k] {
             var going = true;
             while going && !self.at(&cx, "|") {
                 let lend = self.lend_mode(@cx);
-                let name = self.name(@cx);
+                let name = self.value_binder(@cx, params.len(&cx));
                 let ty = if self.eat(@cx, ":") { Option::Some.(self.ptype(@cx)) } else { Option::None };
                 params.push(@cx, S::ClosureParam.{ lend, name, ty });
                 going = self.eat(@cx, ",");

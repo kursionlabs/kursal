@@ -131,6 +131,10 @@ class Lit(Inferred):
 # can mean them.
 FSTRING_CONTEXT, FSTRING_WRITER = "cx$", "out$"
 
+# What a `_` parameter or loop binder binds, with its position after it: no source name, and a name
+# lowering knows is bound to nothing.
+UNNAMED = "_#"
+
 
 @dataclass
 class FStr(Inferred):

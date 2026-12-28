@@ -28,6 +28,9 @@ BRANDED = ("use std::arena::Domain!;\nuse std::atomic::{AtomicRef, RELAXED};\nus
            "forall R. fn run(&f: closure() -> R) -> R { f() }\nforall R. fn take(f: closure() -> R) -> R { f() }\n")
 
 LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
+    # A `_` parameter or loop binder binds nothing, so it takes a linear value no more than `let _` does.
+    ("struct Tok! {}\nfn f(_: Tok!) {}\n", "2:1: _ cannot discard a linear value"),
+    ("struct Tok! {}\nfn f(t: Tok!) -> u32 { let k = |_: Tok!| 1u32; k(t) }\n", "2:32: _ cannot discard a linear value"),
     # Nothing is cast to a bool, and a bool only to its byte; a minus before a parenthesized literal negates
     # a literal that must fit on its own; a call through a function value lends as a direct call does.
     ("fn f(x: u8) -> bool { unsafe (x as bool) }\n", "nothing is cast to a bool"),

@@ -286,6 +286,10 @@ INFERENCES = (
     "forall T, U,. fn first(a: T, b: U) -> T { a }\nforall T where Copy[T], Sized[T],. fn dup(a: T) -> (T, T) { (a, a) }\n"
     "forall T. premise Plain = Copy[T], Sized[T],;\n#[inline(never,)] fn h() {}\n"
     "fn e() { let exists 'a,. w = core::cap::fresh(); }\n",
+    # `_` binds nothing wherever a name binds a value: parameters, closure parameters, loop binders.
+    "fn f(_: u32, _: u8) -> u32 { 1u32 }\nfn g() -> u32 { let h = |_: u32, _| 2u32; f(1u32, 2u8) + h(3u32, 4u8) }\n"
+    "fn lent(&_: u32, @_: u32) {}\n"
+    "fn tick(@it: core::iter::Range) -> u32 { var n = 0u32; for _ in @it { n = n + 1u32; } n }\n",
 )
 
 INFER_ERRORS = (
