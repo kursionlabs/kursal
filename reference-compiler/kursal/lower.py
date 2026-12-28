@@ -228,6 +228,7 @@ class OperandValue:
     raw: str = ""
     place: Optional[str] = None
     hint: str = ""      # the local it was read from, which names it in a message (`place_name`)
+    lent: Optional[str] = None  # for a lent closure's Copy captures, the marker whose parts get the value
 
 
 def written_place(expr: S.Expr) -> Optional[str]:
@@ -595,7 +596,6 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         self.lent_brands: frozenset[str] = frozenset()
         self.excluded_brands: frozenset[str] = frozenset()
         self.unsafe_nodes: set[int] = set()
-        self.lend_frames: list[list[str]] = []
         # The places a `match &` lends shared while its arms run, each with where that match is.
         self.shared_matches: list[tuple[str, str]] = []
         self.pending_operands: list[OperandValue] = []
@@ -637,9 +637,6 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             elif op is C.Op.STORE:
                 self.unshared(args[0], "assigned", pos)
         name = self.fresh()
-        if op in (C.Op.CALL, C.Op.TRAIT_CALL):
-            for frame in self.lend_frames:
-                frame.extend(a for a in args if a.startswith("&") and not a.startswith("&*"))
         discharged = unsafe or self.authorized(node)
         if op in C.UNSAFE_OPS and not discharged:
             fail(f"{UNSAFE_WRITTEN[op]} needs unsafe", pos)
@@ -806,56 +803,13 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         Items are expressions, bindings to read, or already resolved place paths.
         A value that must survive later operands waits in a temporary place, then is
         reloaded in the final block. Calls supply `operand` to interpret explicit lends.
-        A plain read of a place that the same group lends is rejected, whatever its type:
-        the program states the order with a binding before the expression.
         """
-        return self.operand_values(items, self.operand_group(items), evaluate)
-
-    def operand_group(self, items: Sequence[S.Expr | Binding | str]) -> tuple[list[tuple[str, Optional[str]]], list[str]]:
-        """The start of an operand group: the places its items read plainly, each with the name of the
-        closure capture that reads it, if one does, and its frame of lends, which is pushed until
-        `operand_values` ends the group. A closure reads what it captures when it is made: a closure passed
-        by value all of it, and one lent the `Copy` captures its body only reads, which go in as copies."""
-        reads: list[tuple[str, Optional[str]]] = []
-        for item in items:
-            if isinstance(item, Binding):
-                path, ty = item.path, item.ty
-            elif isinstance(item, (S.Path, S.Field, S.Index)):
-                path, ty = self.place_path(item), self.substitute_type(item.ty)
-            else:
-                reads.extend(self.captured_reads(item))
-                continue
-            if path is not None:
-                reads.append((path, None))
-        lends: list[str] = []
-        self.lend_frames.append(lends)
-        return reads, lends
-
-    def captured_reads(self, item: S.Expr | str) -> list[tuple[str, Optional[str]]]:
-        """The places a closure argument reads when it is made, each with its capture's name."""
-        lent = isinstance(item, S.Unary) and item.op in S.LENDS
-        closure = item.operand if isinstance(item, S.Unary) and item.op in S.LENDS else item
-        if not isinstance(closure, S.Closure):
-            return []
-        reads: list[tuple[str, Optional[str]]] = []
-        for capture in closure.captures:
-            if capture.binder_id not in self.bindings and capture.binder_id not in self.parts:
-                continue
-            binding, place, ty = self.captured_at(capture)
-            if place is None or binding.lent is not None:
-                continue
-            if lent and not (self.copy(ty) and capture.binder_id not in closure.changed):
-                continue  # lent to the call, as a place
-            reads.append((place, capture.spelled))
-        return reads
+        return self.operand_values(items, evaluate)
 
     def operand_values[Item: S.Expr | Binding | str](self, items: Sequence[Item],
-                                                  group: tuple[list[tuple[str, Optional[str]]], list[str]],
                                                   evaluate: Optional[Callable[[Item], Optional[str]]] = None,
                                                   first: Optional[str] = None) -> Optional[list[str]]:
-        """The values of the group `operand_group` started, in order; `first`, if given, is the first
-        item's, evaluated already."""
-        reads, lends = group
+        """The values of `items`, in order; `first`, if given, is the first item's, evaluated already."""
         pending = len(self.pending_operands)
         try:
             evaluate = evaluate or self.value
@@ -868,6 +822,16 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                     assert self.cur is None
                     return None
                 values[k] = v
+                # A lent closure's marker stands for its parts until the call: its Copy captures, built here,
+                # wait for later operands as a value does, and are reloaded into the parts.
+                if v in self.lent_args and n + 1 < len(order):
+                    parts = self.lent_args[v]
+                    item = items[k]
+                    operand = OperandValue(k, parts.env, parts.env_ty, self.pos if isinstance(item, (Binding, str)) else item.pos,
+                                           lent=v)
+                    saved.append(operand)
+                    self.pending_operands.append(operand)
+                    continue
                 raw, name = ("&*", v[2:]) if v.startswith("&*") else ("", v)
                 if not name.startswith("&") and n + 1 < len(order):
                     ty = self.vty[name]
@@ -882,23 +846,17 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                     else:
                         self.spill_operand(operand)
             for operand in saved:
-                if operand.place is not None:
-                    values[operand.index] = operand.raw + self.emit(C.Op.LOAD, operand.ty, (operand.place,))
+                if operand.place is None:
+                    continue
+                loaded = self.emit(C.Op.LOAD, operand.ty, (operand.place,))
+                if operand.lent is not None:
+                    self.lent_args[operand.lent].env = loaded
+                else:
+                    values[operand.index] = operand.raw + loaded
             result = [values[k] for k in range(len(items))]
-            lends.extend(v for v in result if v.startswith("&") and not v.startswith("&*") and v not in self.lent_args)
-            lends.extend(path for v in result if v in self.lent_args
-                         for path, _ in (*self.lent_args[v].shared, *self.lent_args[v].mutable))
-            for path, capture in reads:
-                if any(overlap(path, lent) for lent in lends):
-                    if capture is not None:
-                        fail(f"{capture} is captured by value, read when the closure is made, while the same "
-                             "call lends it; bind the value before the call", self.pos)
-                    fail("a plain read overlaps a lend in the same operand group; "
-                         "bind the value before the expression", self.pos)
             return result
         finally:
             del self.pending_operands[pending:]
-            self.lend_frames.pop()
 
     def unshared(self, path: str, what: str, pos: Optional[Position]) -> None:
         """`path` is not moved out of, assigned or lent `&mut` while a `match &` lends an overlapping place
@@ -1238,18 +1196,12 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 self.pos = link.pos
                 c = self.short_circuit(link, c)
             return c
-        # Each link's operand group starts outermost first, as each starts before its left operand.
-        groups = []
-        for link in chain:
-            self.pos = link.pos
-            groups.append(self.operand_group([link.left, link.right]))
         value: Optional[str] = None
         for depth in reversed(range(len(chain))):
             link = chain[depth]
             self.pos = link.pos
-            operands = self.operand_values([link.left, link.right], groups[depth], first=value)
+            operands = self.operand_values([link.left, link.right], first=value)
             if operands is None:
-                del self.lend_frames[len(self.lend_frames) - depth:]
                 return None
             value = self.emit(C.op_of(OPERATORS[link.op]), self.substitute_type(link.ty), operands)
         return value

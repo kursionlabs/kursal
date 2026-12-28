@@ -120,27 +120,20 @@ fn bump(@x: u32) -> u32 { x = x + 1u32; x }
 fn combine(a: u32, b: u32) -> u32 { a + b }
 """
 
-    def test_a_read_and_a_nested_lend_need_an_explicit_binding(self):
+    def test_a_read_and_a_lend_of_one_place_run_in_order(self):
         for expression in ('combine(n, bump(@n))', 'combine(bump(@n), n)'):
             with self.subTest(expression=expression):
-                with self.assertRaisesRegex(KursError, 'plain read overlaps a lend'):
-                    lowered(self.prefix + 'fn main() -> u32 { var n = 1u32; ' + expression + ' }')
-        lowered(self.prefix + """
-fn main() -> u32 { var n = 1u32; let before = n; combine(before, bump(@n)) }
-""")
-
-    def test_field_overlap_is_path_based(self):
+                lowered(self.prefix + 'fn main() -> u32 { var n = 1u32; ' + expression + ' }')
         prefix = self.prefix + 'exposed struct Pair { a: u32, b: u32 }\n'
-        with self.assertRaisesRegex(KursError, 'plain read overlaps a lend'):
-            lowered(prefix + 'fn bad(@p: Pair) -> u32 { combine(p.a, bump(@p.a)) }')
-        lowered(prefix + 'fn good(@p: Pair) -> u32 { combine(p.a, bump(@p.b)) }')
+        lowered(prefix + 'fn same(@p: Pair) -> u32 { combine(p.a, bump(@p.a)) }')
+        lowered(prefix + 'fn other(@p: Pair) -> u32 { combine(p.a, bump(@p.b)) }')
 
-    def test_a_linear_read_and_a_lend_need_an_explicit_binding(self):
+    def test_a_moved_place_cannot_be_lent_in_the_same_call(self):
         prefix = """
 exposed struct Token! { n: u32 }
 fn bump(@t: Token!) -> u32 { t.n = t.n + 1u32; t.n }
 fn consume(t: Token!, n: u32) -> u32 { let { n: old } = t; old + n }
 """
-        with self.assertRaisesRegex(KursError, 'plain read overlaps a lend'):
+        with self.assertRaisesRegex(KursError, "value 't' has been moved and cannot be lent"):
             lowered(prefix + "fn use_token(t: Token!) -> u32 { var t = t; consume(t, bump(@t)) }")
         lowered(prefix + "fn use_token(t: Token!) -> u32 { var t = t; let n = bump(@t); consume(t, n) }")

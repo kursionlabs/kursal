@@ -16,6 +16,39 @@ from kursal.sigs import signatures
 from tests.test_lower import write, compile_and_run
 
 
+# `add(n, bump(@n))` reads 1, then bumps (12); `add(bump(@m), m)` bumps first (22); the shared closure
+# copies x (1) before the lent one adds 5 (r = 1, x = 6: 16); a field read and a lend of it (12); a lent
+# closure's captures kept across a later operand that branches, shared (12) and lending a place (2 and
+# z = 6: 26), and beside a plain read before it (112). 212 in all.
+OPERAND_ORDER = """fn add(a: u32, b: u32) -> u32 { a * 10u32 + b }
+fn bump(@x: u32) -> u32 { x = x + 1u32; x }
+fn both(@f: closure(u32) -> (), &g: closure() -> u32) -> u32 { f(5u32); g() }
+fn run(&f: closure() -> u32, n: u32) -> u32 { f() * 10u32 + n }
+fn runm(@f: closure() -> (), n: u32) -> u32 { f(); n }
+fn mix(&f: closure() -> u32, a: u32, b: u32) -> u32 { f() * 100u32 + a * 10u32 + b }
+exposed struct Pair { a: u32, b: u32 }
+fn field(@p: Pair) -> u32 { add(p.a, bump(@p.a)) }
+fn main() -> i32 {
+    var n = 1u32;
+    let a = add(n, bump(@n));
+    var m = 1u32;
+    let b = add(bump(@m), m);
+    var x = 1u32;
+    let r = both(@|i| { x = x + i; }, &|| x);
+    var p = Pair.{ a: 1u32, b: 0u32 };
+    let d = field(@p);
+    var y = 1u32;
+    let e = run(&|| y, if true { bump(@y) } else { 0u32 });
+    var z = 5u32;
+    var w = 1u32;
+    let g = runm(@|| { z = z + 1u32; }, if true { bump(@w) } else { 0u32 });
+    var v = 1u32;
+    let h = mix(&|| v, v, if true { bump(@v) } else { 0u32 });
+    (a + b + r * 10u32 + x + d + e + g * 10u32 + z + h) as i32
+}
+"""
+
+
 class ClosureBoundaryTests(unittest.TestCase):
     def run_source(self, source: str, expected: int) -> C.Program:
         with tempfile.TemporaryDirectory(prefix="kursal-closure-boundary-") as base:
@@ -278,6 +311,11 @@ fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 }
                                 f'            with(@p.left, {closure});\n'
                                 '            0i32\n        }', 0)
 
+    def test_operands_are_evaluated_left_to_right(self):
+        # A read and a lend of one place in the same call need no binding: the operands run in order, and a
+        # closure copies a `Copy` capture it only reads when it is made.
+        self.run_source(OPERAND_ORDER, 212)
+
     def test_a_message_names_a_field_capture_by_its_path(self):
         # A part a lent closure captures is named by its variable and its whole field path, not by the
         # variable alone, nor by the variable and the steps under the part.
@@ -292,10 +330,6 @@ fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 }
              "lent value 't.b' must be restored before return"),
             ("var p = pair(); runm(@|| { p.right.n = 9u32; with(@p.right, @|i| { p.right.n = i; }); }); "
              "p.right.n as i32", "'p.right.n' overlaps another place the same call lends"),
-            ("var p = pair(); two(@|| { p.left.n = p.left.n + 1u32; }, &|| p.left.n) as i32",
-             "p.left.n is captured by value, read when the closure is made, while the same call lends it"),
-            ("var t = mk(); let v = rd(@t, &|| t.b.id); (kill(t) + v) as i32",
-             "t.b.id is captured by value, read when the closure is made, while the same call lends it"),
         )
         for body, message in cases:
             with self.subTest(body=body), self.assertRaisesRegex(KursError, re.escape(message)):

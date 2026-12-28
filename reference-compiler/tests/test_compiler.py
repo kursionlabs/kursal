@@ -2553,6 +2553,21 @@ class CompilerTests(unittest.TestCase):
             self.assertTrue(all(re.fullmatch(r"demo\.a+\.b+-[0-9a-f]{16}\.c", name) for name in cut), cut)
             self.assertEqual(subprocess.run([str(Path(directory) / "app")], timeout=60).returncode, 7)
 
+    def test_operands_are_evaluated_left_to_right(self):
+        """A read and a lend of one place in the same call run in order, as the reference runs them
+        (`test_closure_boundary`): both lower the program to the same KURS, and it exits 212."""
+        from tests.test_closure_boundary import OPERAND_ORDER
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "demo"
+            write_files(root, {"kur.toml": manifest("demo", ("core",), entry="main"), "lib.kur": OPERAND_ORDER})
+            result = subprocess.run([str(self.binary), "build", str(root), "-o", "app"], cwd=directory, capture_output=True,
+                                    text=True, timeout=TIME_LIMIT, preexec_fn=limit_memory, env=dict(os.environ, KURSAL_LIB=str(LIB)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(Path(directory) / "app")], timeout=60).returncode, 212)
+            lowered = run_kursal(self.binary, "lower", str(root))
+            self.assertEqual(lowered.returncode, 0, lowered.stderr)
+            self.assertEqual(lowered.stdout, reference_build(root)["lower"])
+
     def test_a_named_package_has_the_layout_of_one_written_in_place(self):
         """An enum whose payload names a package with a niche (`Packed`, an `exists` of a tuple holding a
         `NonNull`) is in the niche layout as with the package written in place: each compiler makes C of
