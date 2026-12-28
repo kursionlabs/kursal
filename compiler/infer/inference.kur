@@ -2385,10 +2385,12 @@ impl Body['k] {
             }
             i = i + 1usize;
         }
-        let ty = match b.tail {
+        // A block diverges after a statement that diverges, its tail checked all the same.
+        let tail_ty = match b.tail {
             Some(tail) => self.expr(@cx, tail.copy(&cx)),
-            None => if diverges { self.table(&cx).never(@cx) } else { self.table(&cx).unit(@cx) },
+            None => self.table(&cx).unit(@cx),
         };
+        let ty = if diverges { self.table(&cx).never(@cx) } else { tail_ty };
         self.leave(@cx);
         self.record(@cx, b.id, b.pos, ty)
     }
@@ -2420,8 +2422,7 @@ impl Body['k] {
             },
             Assign(a) => {
                 let target = self.place_type(@cx, a.target, true, Str::from_static(&cx, ""));
-                let unit = self.check(@cx, a.value, Option::Some.(target));
-                false
+                is_never(&cx, self.check(@cx, a.value, Option::Some.(target)))
             },
             Expr(n) => is_never(&cx, self.expr(@cx, n.value)),
         }

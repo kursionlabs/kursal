@@ -869,12 +869,10 @@ class FnInfer:
             diverges = False
             for s in block.stmts:
                 diverges |= self.stmt(s)
-            if block.tail is not None:
-                ty = self.expr(block.tail)
-            elif diverges:
+            # A block diverges after a statement that diverges, its tail checked all the same.
+            ty = self.expr(block.tail) if block.tail is not None else C.UNIT
+            if diverges:
                 ty = C.Never()
-            else:
-                ty = C.UNIT
         finally:
             self.scopes.pop()
         return self.record(block, ty)
@@ -894,7 +892,7 @@ class FnInfer:
                 stmt.folded = self.sigs.typed(name, value, want, self.module)
                 stmt.binder = self.bind(name, want).id
             case S.Assign(target=target, value=value):
-                self.check(value, self.place_type(target, assign=True))
+                return isinstance(prune(self.check(value, self.place_type(target, assign=True))), C.Never)
             case S.ExprStmt(value=value):
                 return isinstance(prune(self.expr(value)), C.Never)
             case _:
