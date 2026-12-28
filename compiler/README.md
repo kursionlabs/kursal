@@ -1219,10 +1219,12 @@ These are the places where Kursal differs from what one might expect.
   a place parameter lent `&`: an arm moves no linear value out of `x` or its payload, binders included,
   and neither assigns `x` nor lends it `@` (`'x' is lent shared (&) by the match at 4:5 and cannot
   be moved out of`); `match x` takes the value, and `match @x` changes it in place. Two `&` lends of one
-  call may overlap only where they are `Copy`. A closure argument reads what it captures by value when
-  it is made, all of it passed by value and the `Copy` captures its body only reads lent, so a call that
-  also lends one of those places is rejected, as a plain read beside a lend is (`c is captured by value,
-  read when the closure is made, while the same call lends it; bind the value before the call`). A closure passed by value or a `foreach` body holds its own
+  call may overlap only where they are `Copy`. Operands run left to right: a plain read beside a lend of
+  the same place reads it where it stands (`add(n, bump(@n))` reads `n`, then bumps it), and a closure
+  argument reads what it captures by value when it is made, all of it passed by value and the `Copy`
+  captures its body only reads lent, so a later operand or the call changes none of those copies. A
+  place moved by one operand must be given a value again before another lends it (`value 't' has been
+  moved and cannot be lent`). A closure passed by value or a `foreach` body holds its own
   value of what it captures, a copy or the value moved in, so it neither assigns nor lends a captured
   name, a `var` included (`a is captured, and a body cannot lend what it captures; ...`); it takes a
   place parameter instead, or the closure is lent to the call (below). `var` binds what `let` binds, and every name it binds may change: `var (tag, arena) =

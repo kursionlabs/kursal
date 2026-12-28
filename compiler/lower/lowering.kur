@@ -29,7 +29,7 @@ use package::kurs::core::{ArithOp, AtomicOp, BitsOp, Block, Data, Edge, Equality
 use package::kurs::core as C;
 use package::infer::inference::{Callee, Capture, Receiver, Results, infer, pointer_params};
 use package::types::literals::valid_literal;
-use package::lower::placeflow::{PlaceFlow, lends, place_name};
+use package::lower::placeflow::{PlaceFlow, place_name};
 use package::lower::entry::wrap_entry;
 use package::lower::promote::promote_locals;
 use package::types::termination::check_mono_termination;
@@ -532,6 +532,8 @@ exposed struct OperandValue {
     place: Ref[Option[Name['k]], 'k],
     // the local it was read from, which names it in a message (`place_name`)
     hint: Str['k],
+    // for a lent closure's Copy captures, the marker standing for the closure, whose parts get the value
+    lent: Option[Name['k]],
 }
 
 // The program-wide state.
@@ -1343,7 +1345,6 @@ exposed struct FnLower {
     lent_brands: ArenaSet[Name['k], Unkeyed, 'k],
     excluded_brands: ArenaSet[Name['k], Unkeyed, 'k],
     unsafe_nodes: ArenaSet[u32, Unkeyed, 'k],
-    lend_frames: ArenaVec[ArenaVec[Str['k], 'k], 'k],
     // the places a `match &` lends shared while its arms run, each with where that match is
     shared_matches: ArenaVec[(Str['k], Str['k]), 'k],
     pending_operands: ArenaVec[OperandValue['k], 'k],
@@ -1399,7 +1400,7 @@ impl FnLower['k] {
             bindings: ArenaMap::new(@cx), parts: ArenaMap::new(@cx), locals: ArenaVec::new(@cx), open_brands: ref_in(@cx, ArenaVec::new(@cx)), brand_map: ref_in(@cx, ArenaMap::new(@cx)),
             lent_brands: ArenaSet::new(@cx), excluded_brands: ArenaSet::new(@cx),
             definitions: ArenaMap::new(@cx), inputs: ArenaMap::new(@cx), pending_inputs: ArenaVec::new(@cx),
-            unsafe_nodes: ArenaSet::new(@cx), lend_frames: ArenaVec::new(@cx), shared_matches: ArenaVec::new(@cx), pending_operands: ArenaVec::new(@cx),
+            unsafe_nodes: ArenaSet::new(@cx), shared_matches: ArenaVec::new(@cx), pending_operands: ArenaVec::new(@cx),
             n: ref_in(@cx, 0u64), at: ref_in(@cx, no_pos()),
             sites: ArenaMap::new(@cx),
             callees: ArenaMap::new(@cx),
@@ -1558,20 +1559,6 @@ impl FnLower['k] {
             }
         }
         let name = self.fresh_value(@cx, "%v", o.rty);
-        if o.op.is(Op::Call) || o.op.is(Op::TraitCall) {
-            var f = 0usize;
-            while f < self.lend_frames.len(&cx) {
-                let frame = self.lend_frames.at(&cx, f);
-                var k = 0usize;
-                while k < o.args.len(&cx) {
-                    if lends(&cx, o.args.at(&cx, k)) {
-                        frame.push(@cx, o.args.at(&cx, k).text());
-                    }
-                    k = k + 1usize;
-                }
-                f = f + 1usize;
-            }
-        }
         let marked = match o.node {
             Some(node) => {
                 let (id, _p) = node;
@@ -1896,111 +1883,13 @@ impl FnLower['k] {
 
     // Evaluates strictly left to right. Items are expressions, bindings to read, or already resolved
     // place paths. A Copy value stays in its block until a later operand branches. A linear value
-    // waits in a place, as does a raw pointer lent as a target. A plain read of a place that the
-    // same group lends is rejected, whatever its type: the program states the order with a binding
-    // before the expression.
+    // waits in a place, as does a raw pointer lent as a target.
     fn operands(self, @cx: Domain!['k], items: ArenaVec[Item['k], 'k], call: Option[S::Call['k]]) -> Option[ArenaVec[Name['k], 'k]] {
-        let group = self.operand_group(@cx, items);
-        self.operand_values(@cx, items, group, call, Option::None)
-    }
-
-    // Track lends only when the group has a plain read they could overlap: a place an item is, or one a
-    // closure argument reads when it is made, with the capture's name (`captured_reads`).
-    fn operand_group(self, @cx: Domain!['k], items: ArenaVec[Item['k], 'k]) -> Option[(ArenaVec[(Str['k], Option[Str['k]]), 'k], ArenaVec[Str['k], 'k])] {
-        var reads: Option[ArenaVec[(Str['k], Option[Str['k]]), 'k]] = Option::None;
-        var i = 0usize;
-        while i < items.len(&cx) {
-            let captured = match items.at(&cx, i) {
-                Expr(e) => self.captured_reads(@cx, e),
-                _ => ArenaVec::new(@cx),
-            };
-            if !captured.is_empty(&cx) {
-                match reads {
-                    Some(found) => found.append(@cx, captured),
-                    None => { reads = Option::Some.(captured); },
-                };
-            }
-            let path = match items.at(&cx, i) {
-                Bind(b) => b.path,
-                Expr(e) => {
-                    let place = match e {
-                        Path(_p) => true,
-                        Field(_f) => true,
-                        Index(_x) => true,
-                        _ => false,
-                    };
-                    if place {
-                        let path = self.place_path(@cx, e);
-                        let unit = self.substitute_type(@cx, self.type_of(&cx, expr_id(e)));
-                        path
-                    } else { Option::None }
-                },
-                Path(_t) => Option::None,
-            };
-            match path {
-                Some(p) => match reads {
-                    Some(found) => found.push(@cx, (p.text(), Option::None)),
-                    None => { reads = Option::Some.(ArenaVec::one(@cx, (p.text(), Option::None))); },
-                },
-                None => (),
-            };
-            i = i + 1usize;
-        }
-        match reads {
-            Some(found) => {
-                let lent = ArenaVec::new(@cx);
-                self.lend_frames.push(@cx, lent);
-                Option::Some.((found, lent))
-            },
-            None => Option::None,
-        }
-    }
-
-    // The places a closure argument reads when it is made, each with its capture's name: a closure passed by
-    // value reads all it captures, and one lent the `Copy` captures its body only reads, which go in as
-    // copies.
-    fn captured_reads(self, @cx: Domain!['k], e: Expr['k]) -> ArenaVec[(Str['k], Option[Str['k]]), 'k] {
-        let out: ArenaVec[(Str['k], Option[Str['k]]), 'k] = ArenaVec::new(@cx);
-        let (lit, lent) = match e {
-            Closure(c) => (c, false),
-            Unary(u) => if u.op.is(&cx, "&") || u.op.is(&cx, "&mut") {
-                match u.operand.copy(&cx) {
-                    Closure(c) => (c, true),
-                    _ => return out,
-                }
-            } else {
-                return out;
-            },
-            _ => return out,
-        };
-        let captures = self.results(&cx).captures.get_or(&cx, lit.id, ArenaVec::new(@cx));
-        let changed = self.results(&cx).changed.get_or(&cx, lit.id, ArenaSet::new(@cx));
-        var i = 0usize;
-        while i < captures.len(&cx) {
-            let capture = captures.at(&cx, i);
-            i = i + 1usize;
-            if self.lent_slots.contains(&cx, capture.binder) {
-                continue;
-            }
-            if !self.bindings.contains(&cx, capture.binder) && !self.parts.contains(&cx, capture.binder) {
-                continue;
-            }
-            let (_binding, place, cty) = self.captured_at(@cx, capture);
-            let path = match place {
-                Some(p) => p,
-                None => continue,
-            };
-            if lent && !(self.copy(@cx, cty) && !changed.contains(&cx, capture.binder)) {
-                // lent to the call, as a place
-                continue;
-            }
-            out.push(@cx, (path.text(), Option::Some.(spelled(@cx, capture, false))));
-        }
-        out
+        self.operand_values(@cx, items, call, Option::None)
     }
 
     // Evaluate the group left to right. `first`, if supplied, is its previously evaluated operand.
-    fn operand_values(self, @cx: Domain!['k], items: ArenaVec[Item['k], 'k], group: Option[(ArenaVec[(Str['k], Option[Str['k]]), 'k], ArenaVec[Str['k], 'k])], call: Option[S::Call['k]], first: Option[Name['k]]) -> Option[ArenaVec[Name['k], 'k]] {
+    fn operand_values(self, @cx: Domain!['k], items: ArenaVec[Item['k], 'k], call: Option[S::Call['k]], first: Option[Name['k]]) -> Option[ArenaVec[Name['k], 'k]] {
         let values: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         let pending = self.pending_operands.len(&cx);
         var i = 0usize;
@@ -2018,13 +1907,27 @@ impl FnLower['k] {
                 Some(v) => v,
                 None => {
                     self.pending_operands.truncate(@cx, pending);
-                    if group.is_some() {
-                        let unit = self.lend_frames.pop(@cx);
-                    }
                     return Option::None;
                 },
             };
             values.push(@cx, v);
+            // A lent closure's marker stands for its parts until the call: its Copy captures, built here,
+            // wait for later operands as a value does, and are reloaded into the parts.
+            if i + 1usize < items.len(&cx) {
+                match self.lent_args.get(&cx, v) {
+                    Some(parts) => {
+                        let origin = match item {
+                            Expr(e) => expr_pos(e),
+                            _ => self.at.copy(&cx),
+                        };
+                        self.pending_operands.push(@cx, OperandValue.{ index: i, value: parts.env, ty: parts.env_ty, pos: origin,
+                            raw: Str::from_static(&cx, ""), place: ref_in(@cx, Option::None), hint: Str::from_static(&cx, ""), lent: Option::Some.(v) });
+                        i = i + 1usize;
+                        continue;
+                    },
+                    None => (),
+                };
+            }
             let text = v.text();
             let raw = text.starts_with(&cx, Str::from_static(&cx, "&*"));
             let name = if raw { text.skip(2usize) } else { text };
@@ -2044,7 +1947,7 @@ impl FnLower['k] {
                     Path(_p) => Str::from_static(&cx, ""),
                 };
                 let operand = OperandValue.{ index: i, value, ty, pos: origin,
-                    raw: Str::from_static(&cx, if raw { "&*" } else { "" }), place: ref_in(@cx, Option::None), hint };
+                    raw: Str::from_static(&cx, if raw { "&*" } else { "" }), place: ref_in(@cx, Option::None), hint, lent: Option::None };
                 if raw || !(scalar_type(&cx, ty) || self.copy(@cx, ty)) {
                     self.spill_operand(@cx, operand);
                 }
@@ -2058,61 +1961,20 @@ impl FnLower['k] {
             match operand.place.copy(&cx) {
                 Some(root) => {
                     let value = self.emit(@cx, Emit::new(@cx, Op::Load, operand.ty, ArenaVec::one(@cx, root)));
-                    values.set(@cx, operand.index, if operand.raw.is_empty() { value } else { self.table(&cx).intern(@cx, Buffer!::new().write(&cx, operand.raw).write(&cx, value.text()).save(@cx)) });
+                    match operand.lent {
+                        Some(marker) => {
+                            let p = self.lent_args.at(&cx, marker);
+                            self.lent_args.insert(@cx, marker, LentParts.{ env: value, env_ty: p.env_ty, shared: p.shared, mutable: p.mutable,
+                                code: p.code, code_ty: p.code_ty, closures: p.closures });
+                        },
+                        None => values.set(@cx, operand.index, if operand.raw.is_empty() { value } else { self.table(&cx).intern(@cx, Buffer!::new().write(&cx, operand.raw).write(&cx, value.text()).save(@cx)) }),
+                    };
                 },
                 None => (),
             };
             i = i + 1usize;
         }
         self.pending_operands.truncate(@cx, pending);
-        match group {
-            Some(group) => {
-                let (reads, lent) = group;
-                i = 0usize;
-                while i < values.len(&cx) {
-                    if lends(&cx, values.at(&cx, i)) && !self.lent_args.contains(&cx, values.at(&cx, i)) {
-                        lent.push(@cx, values.at(&cx, i).text());
-                    }
-                    i = i + 1usize;
-                }
-                i = 0usize;
-                while i < values.len(&cx) {
-                    match self.lent_args.get(&cx, values.at(&cx, i)) {
-                        Some(arg) => {
-                            var n = 0usize;
-                            while n < arg.shared.len(&cx) {
-                                lent.push(@cx, arg.shared.at(&cx, n).name.text());
-                                n = n + 1usize;
-                            }
-                            n = 0usize;
-                            while n < arg.mutable.len(&cx) {
-                                lent.push(@cx, arg.mutable.at(&cx, n).name.text());
-                                n = n + 1usize;
-                            }
-                        },
-                        None => (),
-                    };
-                    i = i + 1usize;
-                }
-                i = 0usize;
-                while i < reads.len(&cx) {
-                    let (read, capture) = reads.at(&cx, i);
-                    var k = 0usize;
-                    while k < lent.len(&cx) {
-                        if overlap(&cx, read, lent.at(&cx, k)) {
-                            match capture {
-                                Some(name) => self.fail(&cx, Buffer!::new().write(&cx, name).put(" is captured by value, read when the closure is made, while the same call lends it; bind the value before the call"), self.at.copy(&cx)),
-                                None => self.fails(&cx, "a plain read overlaps a lend in the same operand group; bind the value before the expression", self.at.copy(&cx)),
-                            };
-                        }
-                        k = k + 1usize;
-                    }
-                    i = i + 1usize;
-                }
-                let unit = self.lend_frames.pop(@cx);
-            },
-            None => (),
-        };
         Option::Some.(values)
     }
 
@@ -2964,9 +2826,7 @@ impl FnLower['k] {
             }
             self.at.set(@cx, b.pos);
             let items = link_items(@cx, b);
-            let group = self.operand_group(@cx, items);
-            self.at.set(@cx, b.pos);
-            let args = self.operand_values(@cx, items, group, Option::None, Option::None)?;
+            let args = self.operand_values(@cx, items, Option::None, Option::None)?;
             return Option::Some.(self.emit_binop(@cx, b, args));
         }
         let chain = ArenaVec::one(@cx, b);
@@ -2996,30 +2856,15 @@ impl FnLower['k] {
             }
             return c;
         }
-        // Each link's operand group starts outermost first, as each starts before its left operand.
-        let lend_depth = self.lend_frames.len(&cx);
-        let groups = ArenaVec::new(@cx);
-        var k = 0usize;
-        while k < chain.len(&cx) {
-            let link = chain.at(&cx, k);
-            self.at.set(@cx, link.pos);
-            let items = link_items(@cx, link);
-            groups.push(@cx, (items, self.operand_group(@cx, items)));
-            k = k + 1usize;
-        }
         var value = Option::None;
         var depth = chain.len(&cx);
         while depth > 0usize {
             depth = depth - 1usize;
             let link = chain.at(&cx, depth);
             self.at.set(@cx, link.pos);
-            let (items, group) = groups.at(&cx, depth);
-            value = match self.operand_values(@cx, items, group, Option::None, value) {
+            value = match self.operand_values(@cx, link_items(@cx, link), Option::None, value) {
                 Some(args) => Option::Some.(self.emit_binop(@cx, link, args)),
-                None => {
-                    self.lend_frames.truncate(@cx, lend_depth);
-                    return Option::None;
-                },
+                None => return Option::None,
             };
         }
         value

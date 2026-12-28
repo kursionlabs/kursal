@@ -78,22 +78,11 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
     ("fn f() -> u8 { var x: u8 = 300; x }\n", "does not fit"),
     ("fn f(p: *u32) -> u32 { *p }\n", "reading through a raw pointer needs unsafe"),
     ("fn f() -> *u32 { core::mem::alloca[u32]() }\n", "calling alloca needs unsafe"),
-    ("fn bump(@x: u32) -> u32 { x = x + 1u32; x }\nfn add(a: u32, b: u32) -> u32 { a + b }\n"
-     "fn f() -> u32 { var n = 1u32; add(n, bump(@n)) }\n", "a plain read overlaps a lend"),
-    # A closure reads what it captures by value when it is made: all of it passed by value, and the `Copy`
-    # captures its body only reads lent. A call that lends the same place is rejected, as a plain read is.
-    ("exposed struct C { n: u32 }\nfn tick(@c: C) -> u32 { c.n = c.n + 1u32; c.n }\nfn then(@c: C, &f: closure() -> u32) -> u32 { tick(@c); f() }\n"
-     "fn g() -> u32 { var c = C.{ n: 0u32 }; then(@c, &|| c.n) }\n",
-     "4:40: c.n is captured by value, read when the closure is made, while the same call lends it; bind the value before the call"),
-    ("exposed struct C { n: u32 }\nfn tick(@c: C) -> u32 { c.n = c.n + 1u32; c.n }\nfn then(@c: C, f: closure() -> u32) -> u32 { tick(@c); f() }\n"
-     "fn g() -> u32 { var c = C.{ n: 0u32 }; then(@c, || c.n) }\n",
-     "4:40: c is captured by value, read when the closure is made"),
-    ("fn both(@f: closure(u32) -> (), &g: closure() -> u32) -> u32 { f(5u32); g() }\n"
-     "fn g() -> u32 { var x = 0u32; both(@|i| { x = x + i; }, &|| x) }\n",
-     "2:31: x is captured by value, read when the closure is made"),
-    ("exposed struct C { n: u32 }\nfn tick(@c: C) -> u32 { c.n = c.n + 1u32; c.n }\nfn look(&c: C, &f: closure() -> u32) -> u32 { c.n + f() }\n"
-     "fn g() -> u32 { let c = C.{ n: 0u32 }; look(&c, &|| c.n) }\n",
-     "4:40: c.n is captured by value, read when the closure is made"),
+    # A place moved into one operand cannot be lent by another of the same call: operands are evaluated
+    # left to right, and ownership, not a rule of its own, rejects it.
+    ("exposed struct Token! { n: u32 }\nfn bump(@t: Token!) -> u32 { t.n = t.n + 1u32; t.n }\n"
+     "fn consume(t: Token!, n: u32) -> u32 { let { n: old } = t; old + n }\n"
+     "fn f(t: Token!) -> u32 { var t = t; consume(t, bump(@t)) }\n", "value 't' has been moved and cannot be lent"),
     # A message names a lent closure's places by what they capture.
     ("exposed struct T! { n: u32 }\nfn each(@f: closure(u32) -> ()) { f(1u32); }\n"
      "fn g() -> u32 { var t = T!.{ n: 1u32 }; var s = 0u32; each(@|i| { let { n } = t; s = s + n; }); "
@@ -264,10 +253,6 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
      "lent value 't.b' must be restored before return"),
     (PARTS + "fn f() -> u32 { var p = pair(); runm(@|| { p.right.n = 9u32; with(@p.right, @|i| { p.right.n = i; }); }); p.right.n }\n",
      "'p.right.n' overlaps another place the same call lends"),
-    (PARTS + "fn f() -> u32 { var p = pair(); two(@|| { p.left.n = p.left.n + 1u32; }, &|| p.left.n) }\n",
-     "p.left.n is captured by value, read when the closure is made"),
-    (PARTS + "fn f() -> u32 { var t = mk(); let v = rd(@t, &|| t.b.id); kill(t) + v }\n",
-     "t.b.id is captured by value, read when the closure is made"),
     # a closure or foreach body inside a lent closure may not mention a brand opened in the block either
     (BRANDED + "fn f() -> u32 { var exists 'k. cx = Domain!::new(Seed::new(1u64, 2u64)); let n = AtomicRef::new(@cx, 5u32); "
      "let m = run(&|| take(|| -> AtomicRef[u32, 'k] { n })); let v = m.load(&cx, RELAXED); Dispose::dispose(cx); v }\n",
