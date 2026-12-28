@@ -204,7 +204,7 @@ exposed struct Results {
     // f-strings: the `{f}` parts that name a closure lent to the function, called `f(&cx, w)`, and the
     // mode `f` lends its environment in
     fstring_calls: ArenaMap[u32, Str['k], Unkeyed, 'k],
-    // `&(e)` arguments that lend a temporary holding `e`'s value
+    // `&e` arguments that lend a temporary holding `e`'s value
     temporaries: ArenaSet[u32, Unkeyed, 'k],
 }
 
@@ -441,7 +441,7 @@ exposed enum Action {
     Copy(Type['k]),
     // a capture of a closure lent `@`, its name, and whether it is a place parameter lent `&`
     MutableCapture(Str['k], Type['k], bool),
-    // a temporary lent shared, `&(e)`, holds a Copy value
+    // a temporary lent shared, `&e`, holds a Copy value
     CopyTemporary(Type['k]),
     Discharge(Str['k], ArenaVec[Type['k], 'k], usize),
     Elements(Elements['k]),
@@ -3889,7 +3889,7 @@ impl Body['k] {
     // The other operators have rules; a lend here is misplaced.
     fn expr_unary(self, @cx: Domain!['k], u: S::Unary['k]) -> Type['k] {
         let unit = match self.lend_kind(&cx, u) {
-            Temporary => self.fails(&cx, "a temporary `&(e)` is lent only as a call argument", u.pos),
+            Temporary => self.fails(&cx, "a temporary `&e` is lent only as a call argument", u.pos),
             _ => (),
         };
         let lend = spelled(&cx, u.op);
@@ -3904,9 +3904,8 @@ impl Body['k] {
     }
 
     // What `&e` or `@e` lends: a `place` (`&x.f`, `&(p.0).1`), a raw pointer's target (`pointer`,
-    // `&*p`), or, for `&`, a `temporary` holding the value of a literal (`&"text"`) or of a whole
-    // parenthesized group (`&(f(x))`). A receiver is lent on the dot (`x.@m()`), so a lend in front of a
-    // method call is an error.
+    // `&*p`), or, for `&`, a `temporary` holding the value of any other expression (`&"text"`, `&f(x)`,
+    // `&x.m()`).
     fn lend_kind(self, &cx: Domain!['k], u: S::Unary['k]) -> LendKind {
         let target = u.operand.copy(&cx);
         let deref = match target {
@@ -3919,59 +3918,10 @@ impl Body['k] {
         if self.is_place(&cx, target) {
             return LendKind::Place;
         }
-        let whole_group = match u.group {
-            Some(g) => g == S::expr_id(target),
-            None => match target {
-                Lit(_l) => true,
-                _ => false,
-            },
-        };
-        if whole_group {
-            if u.op.is(&cx, "&mut") {
-                self.fails(&cx, "a temporary is lent shared only: &(e)", u.pos);
-            }
-            return LendKind::Temporary;
+        if u.op.is(&cx, "&mut") {
+            self.fails(&cx, "a temporary is lent shared only: &e", u.pos);
         }
-        let mode = spelled(&cx, u.op);
-        if self.first_call(&cx, target, u.group).is_some() {
-            self.fail(&cx, Buffer!::new().writef_with(&cx, f"a receiver is lent on the dot: `x.{mode}m()`, not `{mode}x.m()`"), u.pos);
-        }
-        if u.group.is_some() {
-            self.fail(&cx, Buffer!::new().writef_with(&cx, f"{mode}(e) lends the whole of a group as a temporary: `{mode}(e)`, not `{mode}(e).m()`"), u.pos)
-        } else {
-            self.fail(&cx, Buffer!::new().writef_with(&cx, f"{mode} lends a place, a raw pointer's target `{mode}*p`, or a temporary `&(e)`"), u.pos)
-        }
-    }
-
-    // The innermost method call of a postfix chain whose receiver is a place: what a lend in front of the
-    // chain, the old spelling of a receiver lend, would have marked. A call inside the parenthesized
-    // `group` right after the `&` is not one: `&(x.m())` lends a temporary.
-    fn first_call(self, &cx: Domain!['k], e: Expr['k], group: Option[u32]) -> Option[S::Call['k]] {
-        var e = e;
-        while true {
-            let inside = match group {
-                Some(g) => g == S::expr_id(e),
-                None => false,
-            };
-            if inside {
-                return Option::None;
-            }
-            e = match e {
-                Call(c) => match c.callee.copy(&cx) {
-                    Field(f) => if self.is_place(&cx, f.value.copy(&cx)) {
-                        return Option::Some.(c);
-                    } else {
-                        f.value.copy(&cx)
-                    },
-                    _ => return Option::None,
-                },
-                Field(f) => f.value.copy(&cx),
-                Index(x) => x.value.copy(&cx),
-                Try(n) => n.value.copy(&cx),
-                _ => return Option::None,
-            };
-        }
-        Option::None
+        LendKind::Temporary
     }
 
     // `x?` unwraps success or returns failure, from core's Option or Result.
@@ -4679,7 +4629,7 @@ impl Body['k] {
             _ => receiver,
         };
         let unit = match lend {
-            Unary(u) => if is_lend(&cx, u.op) && self.first_call(&cx, u.operand.copy(&cx), u.group).is_none() {
+            Unary(u) => if is_lend(&cx, u.op) {
                 self.fails(&cx, "a lend in parentheses is no receiver: a local's or a field's is lent on the dot, `x.&m()`, and a raw pointer's target as an argument, `T::m(unsafe &*p)`", S::expr_pos(receiver));
             },
             _ => (),

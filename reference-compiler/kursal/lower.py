@@ -1561,7 +1561,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
 
     def operand(self, arg: S.Expr | str, call: S.Call) -> Optional[str]:
         """A call argument: a value, a lent place's path, a raw pointer's target, or a temporary holding a
-        value lent shared (`&(e)`)."""
+        value lent shared (`&e`)."""
         if isinstance(arg, str):
             return arg
         if isinstance(arg, S.Unary) and arg.op in S.LENDS and isinstance(arg.operand, S.Closure):

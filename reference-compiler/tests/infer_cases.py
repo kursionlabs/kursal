@@ -290,6 +290,14 @@ INFERENCES = (
     "fn f(_: u32, _: u8) -> u32 { 1u32 }\nfn g() -> u32 { let h = |_: u32, _| 2u32; f(1u32, 2u8) + h(3u32, 4u8) }\n"
     "fn lent(&_: u32, @_: u32) {}\n"
     "fn tick(@it: core::iter::Range) -> u32 { var n = 0u32; for _ in @it { n = n + 1u32; } n }\n",
+    # Parentheses group a pattern as they group an expression; `&e` lends a temporary for any `e` that is not a
+    # place, a call's result included.
+    "fn f() -> u32 { let (x) = 1u32; let ((a, b)) = (2u32, 3u32); let { n: (m) } = S.{ n: 4u32 }; x + a + b + m }\n"
+    "exposed struct S { n: u32 }\n",
+    "fn h() -> u32 { 1u32 }\nfn g(&x: u32) -> u32 { x }\nexposed struct C { n: u32 }\n"
+    "impl C { fn get(self) -> u32 { self.n } fn bump(@self) -> u32 { self.n = self.n + 1u32; self.n } }\n"
+    "fn mk() -> C { C.{ n: 1u32 } }\n"
+    "fn f() -> u32 { var c = mk(); g(&h()) + g(&(mk()).get()) + g(&mk().get()) + g(&c.@bump()) + g(&c.get()) }\n",
 )
 
 INFER_ERRORS = (
@@ -372,17 +380,12 @@ INFER_ERRORS = (
      "as an argument, `T::m(unsafe &*p)`"),
     ('exposed struct C { n: u32 }\nimpl C { fn get(@self) -> u32 { self.n } }\nfn f(c: C) -> u32 { var d = c; (@d).get() }\n',
      "3:33: a lend in parentheses is no receiver"),
-    # A temporary is lent shared, as a call argument, by a literal or a whole parenthesized group, and holds a
+    # A temporary is lent shared, as a call argument, by any expression that is not a place, and holds a
     # Copy value.
-    ('fn g(&x: u32) -> u32 { x }\nfn f() -> u32 { g(@(1u32 + 2u32)) }\n', '2:19: a temporary is lent shared only: &(e)'),
+    ('fn g(&x: u32) -> u32 { x }\nfn f() -> u32 { g(@(1u32 + 2u32)) }\n', '2:19: a temporary is lent shared only: &e'),
     ('exposed struct T! { n: u32 }\nfn g(&x: T!) -> u32 { x.n }\nfn f() -> u32 { g(&(T!.{ n: 1u32 })) }\n',
      'a temporary lent shared must be Copy; bind the value and lend the place'),
-    ('fn h() -> u32 { 1u32 }\nfn g(&x: u32) -> u32 { x }\nfn f() -> u32 { g(&h()) }\n',
-     "& lends a place, a raw pointer's target `&*p`, or a temporary `&(e)`"),
-    ('exposed struct C { n: u32 }\nimpl C { fn get(&self) -> u32 { self.n } }\nfn mk() -> C { C.{ n: 1u32 } }\n'
-     'fn g(x: u32) -> u32 { x }\nfn f() -> u32 { g(&(mk()).get()) }\n',
-     "&(e) lends the whole of a group as a temporary: `&(e)`, not `&(e).m()`"),
-    ('fn f() -> u32 { let y = &(1u32 + 2u32); 0u32 }\n', 'a temporary `&(e)` is lent only as a call argument'),
+    ('fn f() -> u32 { let y = &(1u32 + 2u32); 0u32 }\n', 'a temporary `&e` is lent only as a call argument'),
     # A closure's place parameter lent `&` is read only, as a function's is.
     ('fn f() -> u32 { let g = |&x: u32| -> u32 { x = 1u32; x }; let y = 2u32; g(&y) }\n',
      "1:44: x is lent shared (&) and cannot be assigned"),
@@ -393,9 +396,9 @@ INFER_ERRORS = (
     ('fn f(x: u32) -> u32 { var z = x; let y = @z; y }\n',
      "1:42: @ lends a place only as a call argument `f(@x)` or a match scrutinee `match @x`; a receiver is lent on "
      "the dot, `x.@m()`"),
-    # The old spellings: `&mut`, and a lend in front of a method call.
+    # A lend in front of a method call lends its result, which `@` cannot: the receiver is lent on the dot.
     ("exposed struct C { n: u32 }\nimpl C { fn tick(@self) -> u32 { self.n } }\n"
-     "fn f() -> u32 { var a = C.{ n: 0u32 }; @a.tick() }\n", "3:40: a receiver is lent on the dot: `x.@m()`, not `@x.m()`"),
+     "fn f() -> u32 { var a = C.{ n: 0u32 }; g(@a.tick()) }\nfn g(@x: u32) -> u32 { x }\n", "3:42: a temporary is lent shared only: &e"),
     ("exposed struct C { n: u32 }\nimpl C { fn tick(@self) -> u32 { self.n } }\n"
      "fn f() -> u32 { var a = C.{ n: 0u32 }; a.tick() }\n", "3:40: tick takes its receiver by @"),
     ("exposed struct C { n: u32 }\nimpl C { fn get(self) -> u32 { self.n } }\n"

@@ -1609,7 +1609,12 @@ impl Parser['k] {
         if self.eat(@cx, ")") {
             return S::Pattern::Tuple.(S::Node.{ id: self.id(@cx), value: elems, pos: start });
         }
-        elems.push(@cx, self.pattern(@cx));
+        let first = self.pattern(@cx);
+        if self.eat(@cx, ")") {
+            // `(p)` is `p`, as `(e)` is `e`
+            return first;
+        }
+        elems.push(@cx, first);
         let unit = self.expect(@cx, ",");
         var going = true;
         while going && !self.at(&cx, ")") {
@@ -1925,14 +1930,14 @@ impl Parser['k] {
             self.enter(@cx);
             let unit = self.next(@cx);
             let op = if k.is(&cx, "@") { Str::from_static(&cx, "&mut") } else { k };
-            // `&(e)...`: the group is recorded, since it decides what the lend is (`Infer::lend_kind`)
             var group = Option::None;
             let lend = op.is(&cx, "&") || op.is(&cx, "&mut");
             // `&|x| e`, `@|| e`: a closure lent to the call it is an argument of
             let operand = if lend && (self.at(&cx, "|") || self.at(&cx, "||")) {
                 self.closure_expr(@cx)
-            } else if (lend || op.is(&cx, "-")) && self.at(&cx, "(") {
-                // and `-(e)`, since a minus is part of a number literal only when written right before it
+            } else if op.is(&cx, "-") && self.at(&cx, "(") {
+                // `-(e)...`: the group is recorded, since a minus is part of a number literal only when
+                // written right before it
                 let inner_start = self.pos(&cx);
                 let first = self.atom(@cx);
                 group = Option::Some.(S::expr_id(first));

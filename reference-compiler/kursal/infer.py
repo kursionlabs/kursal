@@ -1641,53 +1641,28 @@ class FnInfer:
     def expr_unary(self, expr: S.Unary) -> C.Type:                  # the other operators have rules; a lend here is misplaced
         kind = self.lend_kind(expr)
         if kind == "temporary":
-            fail("a temporary `&(e)` is lent only as a call argument", expr.pos)
+            fail("a temporary `&e` is lent only as a call argument", expr.pos)
         lend = spelled(expr.op)
         fail(f"{lend} lends a place only as a call argument `f({lend}x)` or a match scrutinee `match {lend}x`; "
              f"a receiver is lent on the dot, `x.{lend}m()`", expr.pos)
 
     def lend_kind(self, lend: S.Unary) -> str:
         """What `&e` or `@e` lends: a `place` (`&x.f`, `&(p.0).1`), a raw pointer's target (`&*p`), or, for `&`,
-        a `temporary` holding the value of a literal (`&"text"`) or of a whole parenthesized group (`&(f(x))`).
-        A receiver is lent on the dot (`x.@m()`), so a lend in front of a method call is an error."""
+        a `temporary` holding the value of any other expression (`&"text"`, `&f(x)`, `&x.m()`)."""
         target = lend.operand
         if isinstance(target, S.Unary) and target.op == "*":
             return "pointer"
         if self.is_place(target):
             return "place"
-        if target is lend.group or lend.group is None and isinstance(target, S.Lit):
-            if lend.op == "&mut":
-                fail("a temporary is lent shared only: &(e)", lend.pos)
-            return "temporary"
-        mode = spelled(lend.op)
-        if self.first_call(target, lend.group) is not None:
-            fail(f"a receiver is lent on the dot: `x.{mode}m()`, not `{mode}x.m()`", lend.pos)
-        if lend.group is not None:
-            fail(f"{mode}(e) lends the whole of a group as a temporary: `{mode}(e)`, not `{mode}(e).m()`", lend.pos)
-        fail(f"{mode} lends a place, a raw pointer's target `{mode}*p`, or a temporary `&(e)`", lend.pos)
+        if lend.op == "&mut":
+            fail("a temporary is lent shared only: &e", lend.pos)
+        return "temporary"
 
     def pointee(self, pointer: C.Type, pos: Optional[Position]) -> C.Type:
         """The type behind a pointer."""
         target = Meta()
         self.unify(pointer, C.Ptr(target), pos)
         return target
-
-    def first_call(self, expr: S.Expr, group: Optional[S.Expr] = None) -> Optional[S.Call]:
-        """The innermost method call of a postfix chain whose receiver is a place: what a lend in front of the
-        chain, the old spelling of a receiver lend, would have marked. A call inside the parenthesized `group`
-        right after the `&` is not one: `&(x.m())` lends a temporary."""
-        while True:
-            if expr is group:
-                return None
-            match expr:
-                case S.Call(callee=S.Field(value=receiver)) if self.is_place(receiver):
-                    return expr
-                case S.Call(callee=S.Field(value=receiver)):
-                    expr = receiver
-                case S.Field(value=v) | S.Index(value=v) | S.Try(value=v):
-                    expr = v
-                case _:
-                    return None
 
     def expr_field(self, expr: S.Field | S.Index) -> C.Type:
         return self.projection(expr)
@@ -2078,7 +2053,7 @@ class FnInfer:
                  "with a context its parts read through", expr.pos)
         # `&` is a way to pass a place, never a value: `(&x).m()` and `(unsafe &*p).m()` lend nothing.
         lend = receiver.operand if isinstance(receiver, S.Unary) and receiver.op == "unsafe" else receiver
-        if isinstance(lend, S.Unary) and lend.op in S.LENDS and self.first_call(lend.operand, lend.group) is None:
+        if isinstance(lend, S.Unary) and lend.op in S.LENDS:
             fail("a lend in parentheses is no receiver: a local's or a field's is lent on the dot, `x.&m()`, and a raw pointer's target as an argument, `T::m(unsafe &*p)`", receiver.pos)
         if lent_receiver and not self.is_place(receiver):
             fail(f"{spelled(lent_receiver)} lends a local or a field of one", expr.pos)
