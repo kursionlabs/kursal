@@ -2273,7 +2273,7 @@ class FnInfer:
             candidates = [("trait", tr, [t] + [Meta("brand" if kind == C.BRAND else "type") for kind in tr.param_kinds[1:]]) for n, tr in self.sigs.traits.items()
                           if self.infer.inputs.get(n) == 1 and self.infer.decl_of[n] in visible and any(m.name == name for m in tr.methods)
                           and self.may_hold(n, t)]
-            blanket = [d for d in self.r.attached.get((None, name), []) if d.kind == "method" and self.blanket_visible(d, visible)]
+            blanket = [d for d in self.r.attached.get((None, name), []) if d.kind == "method" and self.blanket_active(d, t)]
             hidden.extend(d for d in blanket if not self.r.exposed_to(d, self.module))
             candidates.extend(("method", self.sigs.sigs[d]) for d in blanket if d not in hidden)
         if len(candidates) > 1:
@@ -2289,17 +2289,20 @@ class FnInfer:
         return isinstance(t, C.Named) and not t.args and any(p.name == t.name and p.kind != C.BRAND for p in self.sig.params)
 
     def import_hint(self, name: str) -> str:
-        """For a method no visible trait provides: the traits not visible in the calling module that
-        would provide it, to import: a trait of one input with the method, or a trait bounding a
-        blanket impl that has it and that the module may name."""
+        """For a method nothing visible provides: the traits not visible in the calling module that would
+        provide it, a trait of one input with the method, to import; else the modules declaring a blanket
+        impl that has it and that the module may name, to import."""
         visible = self.infer.visible_traits(self.module)
         hidden = {self.infer.decl_of[n].name for n, tr in self.sigs.traits.items()
                   if self.infer.inputs.get(n) == 1 and self.infer.decl_of[n] not in visible and any(m.name == name for m in tr.methods)}
-        for d in self.r.attached.get((None, name), []):
-            if d.kind == "method" and self.r.exposed_to(d, self.module):
-                hidden.update(b.name for b in self.blanket_bounds(d) if b not in visible)
         names = sorted(hidden)
         if not names:
+            modules = sorted({"::".join((self.sigs.package_names[d.module.package], *d.module.path))
+                              for d in self.r.attached.get((None, name), [])
+                              if d.kind == "method" and self.r.exposed_to(d, self.module) and self.blanket_bounds(d)
+                              and not self.imports_module(d.module)})
+            if modules:
+                return f"; it is a method of a blanket impl in {listed(modules)}: import that module, or a name re-exporting it"
             return ""
         if len(names) == 1:
             return f"; the trait {names[0]} provides it, import it"
@@ -2312,12 +2315,26 @@ class FnInfer:
         return any(p.trait == trait and p.args and head_constructor(p.args[0]) == head for p in self.assumptions) \
             or bool(self.candidates(trait, [t]))
 
-    def blanket_visible(self, method: Decl, visible: set[Decl]) -> bool:
-        """A blanket impl's method is found from a package that is the impl's or depends on it, directly
-        or through other packages, when every trait bounding the impl's type parameter is visible there
-        (and it has one)."""
+    def blanket_active(self, method: Decl, t: C.Type) -> bool:
+        """A blanket impl's method is found in the module that declares it and in a module that imports that
+        module (`use m;`, or a name re-exporting it) or globs it (`use m::*;`), never through an import of a
+        single member; and only for a receiver each trait bounding the impl's type parameter may hold of
+        (`may_hold`)."""
         bounds = self.blanket_bounds(method)
-        return bool(bounds) and all(b in visible for b in bounds)
+        return bool(bounds) and self.imports_module(method.module) and all(self.may_hold(self.sigs.name(b), t) for b in bounds)
+
+    def imports_module(self, target: C.ModuleId) -> bool:
+        """Whether the calling module is `target`, or imports or globs it."""
+        if self.module == target:
+            return True
+        scope = self.r.scopes[self.module]
+        for path in [*((name,) for name in scope.imports), *scope.globs]:
+            try:
+                if self.r.lookup(self.module, path) == target:
+                    return True
+            except ResolveError:
+                continue
+        return False
 
     def blanket_bounds(self, method: Decl) -> list[Decl]:
         """The traits bounding the type parameter of a blanket impl's method, none when the calling

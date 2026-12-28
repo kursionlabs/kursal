@@ -1110,17 +1110,24 @@ These are the places where Kursal differs from what one might expect.
   does, so `forall P where Plan[P -> O].` makes `plan.cancel(..)` mean `Plan`'s even beside another
   visible trait with a `cancel`, and the bound's trait needs no import); and otherwise among the single-parameter traits visible in the calling module
   (declared there, imported by name or glob, or re-exported to it), and the methods of blanket impls
-  (`forall I where Iterate[I -> T]. impl I`) whose bounding traits are visible there and whose
-  package is the caller's or one it depends on, directly or not. Import the trait (`use std::iter::Iterate;`)
-  to call its methods with a dot. A visible trait is a candidate only where it may hold of the
+  (`forall I where Iterate[I -> T]. impl I`) whose package is the caller's or one it depends on,
+  directly or not, and whose module is the caller's or one it imports (`use core::fmt;`, or a name
+  re-exporting it such as `use std::fmt::writers;`) or globs (`use core::fmt::*;`). Importing one
+  of the module's members is not enough: `use std::fmt::Write;` alone does not bring `w.put(..)`
+  (`W has no method put; it is a method of a blanket impl in core::fmt: import that module, or a
+  name re-exporting it`). So which blanket methods a module sees is written in its own imports, and
+  a new blanket impl elsewhere cannot make one of its calls ambiguous. A blanket impl's method is a
+  candidate, too, only where each trait bounding its parameter may hold of the receiver, as below.
+  Import the trait (`use std::iter::Iterate;`) to call its methods with a dot. A visible trait is a candidate only where it may hold of the
   receiver, judged by heads alone, without solving: a premise of it, a declared instance or a
   blanket one has a first argument whose head the receiver's may match (`p.zz()` on a `Pt` finds the
   trait with an instance for `Pt` beside another trait with a `zz` and no such instance). So a new
   instance in the trait's or the type's package can make a call ambiguous. Two candidate traits
   sharing a method name make such calls ambiguous, and are called as `Trait::method(x)`, which works
   whether or not the trait is imported. Calling
-  the standard library's iterator adapters (`range(0, n).map(...)`) needs `core` as a direct
-  dependency and `Iterate` imported.
+  the standard library's iterator adapters (`range(0, n).map(...)`) needs `use std::iter;` (or
+  `use core::iter;`); `collect_vec` needs `use std::collections::vec;` and `collect_bytes`
+  `use std::buffer;`.
 - **No indexing operator.** `a[i]` is not an expression; `[` after a name starts type arguments. Use
   an `ArenaVec` and `at`.
 - **No nested patterns.** A match case binds names: `Option::Some(x) =>`, never

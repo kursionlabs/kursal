@@ -26,6 +26,7 @@ use std::str::Str;
 use std::arena::{Domain!, concat, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
+use std::fmt::writers;
 use package::kurs::core::{Exposure, ExposureMode, ModuleId};
 use package::syntax::parser::{first_trust_token, is_plain_name, parse, parse_tokens, tokens};
 use package::syntax::ast as S;
@@ -2113,6 +2114,43 @@ exposed(package) impl Resolver['k] {
         out.save(@cx)
     }
 
+    // Whether `home` is `target`, or imports it (`use m;`, or a name re-exporting it) or globs it.
+    fn imports_module(self, @cx: Domain!['k], home: ModuleId['k], target: ModuleId['k]) -> bool {
+        if same_module(&cx, home, target) {
+            return true;
+        }
+        let scope = match self.scopes.get(&cx, home) {
+            Some(s) => s,
+            None => return false,
+        };
+        let paths: ArenaVec[ArenaVec[Str['k], 'k], 'k] = ArenaVec::new(@cx);
+        let names = scope.imports.keys(@cx);
+        var i = 0usize;
+        while i < names.len(&cx) {
+            paths.push(@cx, ArenaVec::one(@cx, names.at(&cx, i)));
+            i = i + 1usize;
+        }
+        var g = 0usize;
+        while g < scope.globs.len(&cx) {
+            paths.push(@cx, scope.globs.at(&cx, g));
+            g = g + 1usize;
+        }
+        var k = 0usize;
+        while k < paths.len(&cx) {
+            match self.lookup(@cx, home, paths.at(&cx, k), no_pos()) {
+                Ok(t) => match t {
+                    Module(m) => if same_module(&cx, m, target) {
+                        return true;
+                    },
+                    _ => (),
+                },
+                Err(_e) => (),
+            };
+            k = k + 1usize;
+        }
+        false
+    }
+
     // Whether the method or associated const `decl` may be named in `home` (`impl_exposure`).
     fn exposed_to(self, @cx: Domain!['k], decl: Decl['k], home: ModuleId['k]) -> bool {
         match decl.exposure {
@@ -3833,4 +3871,9 @@ fn resolve(@cx: Domain!['k], path: Str['k]) -> Resolver['k] {
         };
     }
     Names::new(@cx, resolver).run(@cx)
+}
+
+forall 'k.
+fn same_module(&cx: Domain!['k], a: ModuleId['k], b: ModuleId['k]) -> bool {
+    a.package == b.package && a.path.eq(&cx, b.path)
 }
