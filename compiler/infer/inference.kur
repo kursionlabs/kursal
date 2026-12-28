@@ -5095,10 +5095,25 @@ impl Body['k] {
         }
     }
 
+    // Whether `trait_name` may hold of the receiver type `t`, judged by heads alone, without solving: a
+    // premise of it, a declared instance or a blanket one has a first argument whose head `t`'s may match.
+    fn may_hold(self, @cx: Domain!['k], trait_name: Name['k], t: Type['k]) -> bool {
+        let none: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
+        let head = head_constructor(&cx, t, none);
+        if self.assumptions.any(&cx, |&cx, p: Premise['k]| p.trait_name.eq(&cx, trait_name) && !p.args.is_empty(&cx) && same_constructor(&cx, head_constructor(&cx, p.args.at(&cx, 0usize), none), head)) {
+            return true;
+        }
+        match self.inf.copy(&cx).instances.get(&cx, trait_name) {
+            Some(list) => list.any(&cx, |&cx, inst: InstanceSig['k]| inst.head.is_empty(&cx) || head_may_match(&cx, head_constructor(&cx, inst.head.at(&cx, 0usize), inst.params), head)),
+            None => false,
+        }
+    }
+
     // Method lookup by name: the receiver type's own method; for a type parameter, the one bound of it
     // with that method, as `T::name(x)` finds; else the one trait (of a single input) or blanket impl
-    // method of that name visible here. A name that several of them share is written `Trait::name(x)`.
-    // Only the receiver type's head, and a type parameter's own bounds, decide it.
+    // method of that name visible here, a trait only where it may hold of the receiver (`may_hold`). A
+    // name that several of them share is written `Trait::name(x)`. Only the receiver type's head, and a
+    // type parameter's own bounds, decide it.
     fn find_method(self, @cx: Domain!['k], receiver_ty: Type['k], name: Name['k], pos: Pos) -> Lookup['k] {
         let t = zonk(@cx, self.table(&cx), receiver_ty);
         let owner = match t.kind(&cx) {
@@ -5159,7 +5174,7 @@ impl Body['k] {
             match self.inf.copy(&cx).trait_methods.get(&cx, name) {
                 Some(traits) => traits.each(@cx, |@cx, entry| {
                     let (tr, decl) = entry;
-                    if visible.contains(&cx, decl.id) {
+                    if visible.contains(&cx, decl.id) && self.may_hold(@cx, tr.name, t) {
                         let targs = ArenaVec::one(@cx, t);
                         var k = 1usize;
                         while k < tr.param_kinds.len(&cx) {
@@ -5385,4 +5400,65 @@ fn same_head(&cx: Domain!['k], a: ArenaVec[Type['k], 'k], b: ArenaVec[Type['k], 
         i = i + 1usize;
     }
     true
+}
+
+// What unification compares first, as the reference's `head_constructor`: a type's constructor, with the
+// name of a named type, a primitive or a brand; none for one of `params`, which matches anything.
+forall 'k.
+fn head_constructor(&cx: Domain!['k], ty: Type['k], params: ArenaVec[Param['k], 'k]) -> Option[(u32, Str['k])] {
+    let empty = Str::from_static(&cx, "");
+    let (tag, name) = match ty.kind(&cx) {
+        Named(n, args) => {
+            if args.is_empty(&cx) && params.any(&cx, |&cx, p: Param['k]| p.name.eq(&cx, n)) {
+                return Option::None;
+            }
+            (0u32, n.text())
+        },
+        Skolem(l) => {
+            if params.any(&cx, |&cx, p: Param['k]| p.name.eq(&cx, l)) {
+                return Option::None;
+            }
+            (1u32, l.text())
+        },
+        Prim(n) => (2u32, n.text()),
+        Never => (3u32, empty),
+        Struct(_m) => (4u32, empty),
+        Enum(_m) => (5u32, empty),
+        Tuple(_t) => (6u32, empty),
+        Array(_e, _n) => (7u32, empty),
+        Ptr(_i) => (8u32, empty),
+        NonNull(_i) => (9u32, empty),
+        Obligation(_i) => (10u32, empty),
+        Ownership(_i) => (11u32, empty),
+        Brand(_b) => (12u32, empty),
+        Exists(_b, _t) => (13u32, empty),
+        Foreach(_f) => (14u32, empty),
+        Fn(_f) => (15u32, empty),
+        Meta(_m) => (16u32, empty),
+    };
+    Option::Some.((tag, name))
+}
+
+// An instance's first head constructor may match a query's: it is a parameter, or the same.
+forall 'k.
+fn head_may_match(&cx: Domain!['k], declared: Option[(u32, Str['k])], query: Option[(u32, Str['k])]) -> bool {
+    match declared {
+        None => true,
+        Some(_h) => same_constructor(&cx, declared, query),
+    }
+}
+
+forall 'k.
+fn same_constructor(&cx: Domain!['k], a: Option[(u32, Str['k])], b: Option[(u32, Str['k])]) -> bool {
+    match a {
+        Some(x) => match b {
+            Some(y) => {
+                let (tx, nx) = x;
+                let (ty, ny) = y;
+                tx == ty && nx.eq(&cx, ny)
+            },
+            None => false,
+        },
+        None => b.is_none(),
+    }
 }

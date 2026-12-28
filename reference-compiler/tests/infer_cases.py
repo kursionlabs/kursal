@@ -69,6 +69,10 @@ VISIBILITY_ERRORS = (
 CONTEXT = "use std::arena::Domain!;\nuse std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::str::Str;\n"
 
 INFERENCES = (
+    # A visible trait is a method candidate only where it may hold of the receiver, by heads alone: an
+    # instance for its head, or a premise, whose argument's head is still open where the call is.
+    "trait A { fn zz(x: Self) -> u32; }\ntrait B { fn zz(x: Self) -> u32; }\nstruct Pt { n: u32 }\nstruct Qt { n: u32 }\ninstance A[Pt] { fn zz(x: Pt) -> u32 { 1u32 } }\ninstance B[Qt] { fn zz(x: Qt) -> u32 { 2u32 } }\nfn f(p: Pt) -> u32 { p.zz() }\nfn g(q: Qt) -> u32 { q.zz() }\n",
+    "trait A { fn zz(x: Self) -> u32; }\ntrait B { fn zz(x: Self) -> u32; }\nstruct Pt { n: u32 }\nstruct Qt { n: u32 }\ninstance A[Pt] { fn zz(x: Pt) -> u32 { 1u32 } }\ninstance B[Qt] { fn zz(x: Qt) -> u32 { 2u32 } }\nforall T. struct W { v: T }\nforall T where A[W[T]]. fn f(w: W[T]) -> u32 { w.zz() }\n",
     # Premises are one list once named ones are expanded and an impl's are joined to its methods': one
     # written twice counts once, so a call through it is not ambiguous.
     "forall Self -> R. trait A { fn zz(x: Self) -> R; }\nforall T, U where A[T -> U], A[T -> U]. fn f(x: T) -> U { x.zz() }\nforall T, U where A[T -> U], A[T -> U]. fn g(x: T) -> U { A[T -> U]::zz(x) }\n",
@@ -350,6 +354,8 @@ INFERENCES = (
 )
 
 INFER_ERRORS = (
+    # No trait with a `zz` may hold of `u32`.
+    ("trait A { fn zz(x: Self) -> u32; }\ntrait B { fn zz(x: Self) -> u32; }\nstruct Pt { n: u32 }\nstruct Qt { n: u32 }\ninstance A[Pt] { fn zz(x: Pt) -> u32 { 1u32 } }\ninstance B[Qt] { fn zz(x: Qt) -> u32 { 2u32 } }\nfn f(x: u32) -> u32 { x.zz() }\n", "7:23: u32 has no method zz"),
     # The scrutinee's type, known only after the match, still decides its labels and payloads; and a
     # package's, after the `let exists`, how many brands it has.
     ("forall T. exposed enum Opt { Some(T), None }\n"
@@ -523,7 +529,8 @@ INFER_ERRORS = (
     ("use std::str::Str;\nfn f() -> Str['static] { Str.{ ptr: unsafe (0usize as *u8), len: 0usize, marker: std::cap::static_brand() } }\n",
      "2:26: the shape of core::str::Str is not exposed here"),
     ('exposed struct C { n: u32 }\nimpl C { fn get(self) -> u32 { 0u32 } }\nfn f(c: C) -> u32 { var d = c; d.@get() }\n', 'takes its receiver by value'),
-    ('trait A { fn go(x: Self) -> u32; }\ntrait B { fn go(x: Self) -> u32; }\nfn f(x: u8) -> u32 { x.go() }\n', 'has several methods named go'),
+    ('trait A { fn go(x: Self) -> u32; }\ntrait B { fn go(x: Self) -> u32; }\ninstance A[u8] { fn go(x: u8) -> u32 { 1u32 } }\n'
+     'instance B[u8] { fn go(x: u8) -> u32 { 2u32 } }\nfn f(x: u8) -> u32 { x.go() }\n', 'has several methods named go'),
     ('trait A { fn go(x: Self) -> u32; }\ntrait B { fn go(x: Self) -> u32; }\nforall T where A[T], B[T]. fn f(x: T) -> u32 { x.go() }\n',
      'T has several methods named go'),
     ('fn f(p: *u32) -> u32 { unsafe p.store() }\n', 'store takes 1 argument'),
@@ -608,7 +615,7 @@ INFER_ERRORS = (
     ('\nforall T. exposed enum Opt { Some(T), None }\nforall T, E. exposed enum Res { Ok(T), Err(E) }\nexposed struct Cur { pos: u32 }\nimpl Cur {\n    fn bump(@self, by: u32) -> u32 { by }\n    fn get(self) -> u32 { 0u32 }\n}\nforall Self -> Item. trait Next { fn step(@it: Self) -> Opt[Item]; }\ninstance Next[Cur -> u32] { fn step(@it: Cur) -> Opt[u32] { Opt::None } }\nforall T. fn id(x: T) -> T { x }\nfn f(c: Cur) -> u32 { var d = c; let n = d.bump(1u32); n }\n', 'bump takes its'),
     ('\nforall T. exposed enum Opt { Some(T), None }\nforall T, E. exposed enum Res { Ok(T), Err(E) }\nexposed struct Cur { pos: u32 }\nimpl Cur {\n    fn bump(@self, by: u32) -> u32 { by }\n    fn get(self) -> u32 { 0u32 }\n}\nforall Self -> Item. trait Next { fn step(@it: Self) -> Opt[Item]; }\ninstance Next[Cur -> u32] { fn step(@it: Cur) -> Opt[u32] { Opt::None } }\nforall T. fn id(x: T) -> T { x }\nfn g(@c: Cur) -> u32 { 0u32 }\nfn f(c: Cur) -> u32 { g(c) }\n', 'an @ parameter'),
     ("\nforall T. exposed enum Opt { Some(T), None }\nforall T, E. exposed enum Res { Ok(T), Err(E) }\nexposed struct Cur { pos: u32 }\nimpl Cur {\n    fn bump(@self, by: u32) -> u32 { by }\n    fn get(self) -> u32 { 0u32 }\n}\nforall Self -> Item. trait Next { fn step(@it: Self) -> Opt[Item]; }\ninstance Next[Cur -> u32] { fn step(@it: Cur) -> Opt[u32] { Opt::None } }\nforall T. fn id(x: T) -> T { x }\nfn f() -> u32 { let exists 'a. x = 5u32; 0u32 }\n", 'let exists opens'),
-    ('\nforall T. exposed enum Opt { Some(T), None }\nforall T, E. exposed enum Res { Ok(T), Err(E) }\nexposed struct Cur { pos: u32 }\nimpl Cur {\n    fn bump(@self, by: u32) -> u32 { by }\n    fn get(self) -> u32 { 0u32 }\n}\nforall Self -> Item. trait Next { fn step(@it: Self) -> Opt[Item]; }\ninstance Next[Cur -> u32] { fn step(@it: Cur) -> Opt[u32] { Opt::None } }\nforall T. fn id(x: T) -> T { x }\nexposed struct Other { x: u32 }\nfn f(o: Other) -> u32 { var p = o; let n = p.@step(); 0u32 }\n', 'no instance of'),
+    ('\nforall T. exposed enum Opt { Some(T), None }\nforall T, E. exposed enum Res { Ok(T), Err(E) }\nexposed struct Cur { pos: u32 }\nimpl Cur {\n    fn bump(@self, by: u32) -> u32 { by }\n    fn get(self) -> u32 { 0u32 }\n}\nforall Self -> Item. trait Next { fn step(@it: Self) -> Opt[Item]; }\ninstance Next[Cur -> u32] { fn step(@it: Cur) -> Opt[u32] { Opt::None } }\nforall T. fn id(x: T) -> T { x }\nexposed struct Other { x: u32 }\nfn f(o: Other) -> u32 { var p = o; let n = p.@step(); 0u32 }\n', 'Other has no method step'),
     ('\nforall T. exposed enum Opt { Some(T), None }\nforall T, E. exposed enum Res { Ok(T), Err(E) }\nexposed struct Cur { pos: u32 }\nimpl Cur {\n    fn bump(@self, by: u32) -> u32 { by }\n    fn get(self) -> u32 { 0u32 }\n}\nforall Self -> Item. trait Next { fn step(@it: Self) -> Opt[Item]; }\ninstance Next[Cur -> u32] { fn step(@it: Cur) -> Opt[u32] { Opt::None } }\nforall T. fn id(x: T) -> T { x }\nfn f(n: u32) -> u32 { n(1u32) }\n', 'u32 is not'),
     ('\nforall T. exposed enum Opt { Some(T), None }\nforall T, E. exposed enum Res { Ok(T), Err(E) }\nexposed struct Cur { pos: u32 }\nimpl Cur {\n    fn bump(@self, by: u32) -> u32 { by }\n    fn get(self) -> u32 { 0u32 }\n}\nforall Self -> Item. trait Next { fn step(@it: Self) -> Opt[Item]; }\ninstance Next[Cur -> u32] { fn step(@it: Cur) -> Opt[u32] { Opt::None } }\nforall T. fn id(x: T) -> T { x }\nfn f() -> Cur { Cur.{ } }\n', "missing field pos"),
     ('\nforall T. exposed enum Opt { Some(T), None }\nforall T, E. exposed enum Res { Ok(T), Err(E) }\nexposed struct Cur { pos: u32 }\nimpl Cur {\n    fn bump(@self, by: u32) -> u32 { by }\n    fn get(self) -> u32 { 0u32 }\n}\nforall Self -> Item. trait Next { fn step(@it: Self) -> Opt[Item]; }\ninstance Next[Cur -> u32] { fn step(@it: Cur) -> Opt[u32] { Opt::None } }\nforall T. fn id(x: T) -> T { x }\nfn f() -> Cur { Cur.{ pos: 1u32, pos: 2u32 } }\n', 'field pos is'),

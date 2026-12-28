@@ -44,7 +44,7 @@ from .types import (FOREACH_OF_FOREACH, POINTER_TO_SUM, Surface, brand_differenc
 from .types import children as type_children
 from .termination import check_instance_termination
 from .coherence import check_coherence, check_coverage
-from .unify import Candidates, Meta, ground, instantiate, match_head, metas, prune, unify, zonk
+from .unify import Candidates, Meta, ground, head_constructor, instantiate, match_head, metas, prune, unify, zonk
 
 INTS = set(C.INTEGERS)
 FLOATS = C.FLOATS
@@ -2242,8 +2242,9 @@ class FnInfer:
     def find_method(self, receiver_ty: C.Type, name: str, pos: Optional[Position]) -> MethodLookup:
         """Method lookup by name: the receiver type's own method; for a type parameter, the one bound of it
         with that method, as `T::name(x)` finds; else the one trait (of a single input) or blanket impl
-        method of that name visible in the calling module. A name that several of them share is written
-        `Trait::name(x)`. Only the receiver type's head, and a type parameter's own bounds, decide it."""
+        method of that name visible in the calling module, a trait only where it may hold of the receiver
+        (`may_hold`). A name that several of them share is written `Trait::name(x)`. Only the receiver
+        type's head, and a type parameter's own bounds, decide it."""
         t = prune(receiver_ty)
         if isinstance(t, C.Ptr) and name in POINTER_METHODS:
             return ("pointer",)
@@ -2270,7 +2271,8 @@ class FnInfer:
         else:
             visible = self.infer.visible_traits(self.module)
             candidates = [("trait", tr, [t] + [Meta("brand" if kind == C.BRAND else "type") for kind in tr.param_kinds[1:]]) for n, tr in self.sigs.traits.items()
-                          if self.infer.inputs.get(n) == 1 and self.infer.decl_of[n] in visible and any(m.name == name for m in tr.methods)]
+                          if self.infer.inputs.get(n) == 1 and self.infer.decl_of[n] in visible and any(m.name == name for m in tr.methods)
+                          and self.may_hold(n, t)]
             blanket = [d for d in self.r.attached.get((None, name), []) if d.kind == "method" and self.blanket_visible(d, visible)]
             hidden.extend(d for d in blanket if not self.r.exposed_to(d, self.module))
             candidates.extend(("method", self.sigs.sigs[d]) for d in blanket if d not in hidden)
@@ -2302,6 +2304,13 @@ class FnInfer:
         if len(names) == 1:
             return f"; the trait {names[0]} provides it, import it"
         return f"; the traits {listed(names)} provide it, import one"
+
+    def may_hold(self, trait: str, t: C.Type) -> bool:
+        """Whether `trait` may hold of the receiver type `t`, judged by heads alone, without solving: a premise
+        of it, a declared instance or a blanket one has a first argument whose head `t`'s may match."""
+        head = head_constructor(t)
+        return any(p.trait == trait and p.args and head_constructor(p.args[0]) == head for p in self.assumptions) \
+            or bool(self.candidates(trait, [t]))
 
     def blanket_visible(self, method: Decl, visible: set[Decl]) -> bool:
         """A blanket impl's method is found from a package that is the impl's or depends on it, directly
