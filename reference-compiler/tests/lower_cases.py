@@ -108,8 +108,8 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
      "fn inner(&f: closure(u32) -> u32) -> u32 { both(&f, &f) }\n",
      "2:44: f is lent to the same call twice"),
     ("struct P { a: u32, b: u32 }\nfn f(p: P) -> u32 { let { a, ..rest } = p; let q = rest; a }\n", "bundle"),
-    ("fn f() -> u32 { let exists 'a. w = core::cap::fresh(); let g = || pack 'a. 7u32; 0u32 }\n", "block-local brand 'a"),
-    ("fn f() -> u32 { let exists 'a. w = core::cap::fresh(); let p = pack 'a. w; let c = unsafe (p as u32); 0u32 }\n",
+    ("fn f() -> u32 { let exists 'a. w = core::cap::fresh(); let g = || pack 'a. 7u32; let p: exists 'x. u32 = g(); 0u32 }\n", "block-local brand 'a"),
+    ("fn f() -> u32 { let exists 'a. w = core::cap::fresh(); let p: exists 'x. core::cap::Brand['x] = pack 'a. w; let c = unsafe (p as u32); 0u32 }\n",
      "existential package"),
     ("fn f(x: u32) -> u32 { let p = unsafe (x as exists 'a. core::cap::Brand['a]); 0u32 }\n", "existential package"),
     # A named type's fields are part of its value: a cast neither makes nor takes apart one that holds a

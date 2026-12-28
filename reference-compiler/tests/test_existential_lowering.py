@@ -106,12 +106,12 @@ class ExistentialLoweringTests(unittest.TestCase):
     def test_pack_in_an_inner_block_selects_its_own_witness(self):
         self.run_source('''fn main() -> i32 {
             let exists 'a. outer = core::cap::fresh();
-            let p = {
+            let p: exists 'x. core::cap::Brand['x] = {
                 let exists 'c. inner = core::cap::fresh();
                 pack 'c. inner
             };
             let exists 'b. reopened = p;
-            let p = pack 'a. outer;
+            let p: exists 'x. core::cap::Brand['x] = pack 'a. outer;
             7i32
         }''', 7)
 
@@ -143,6 +143,6 @@ class ExistentialLoweringTests(unittest.TestCase):
             self.run_source('''fn main() -> i32 {
                 let exists 'a. w = core::cap::fresh();
                 let f = || pack 'a. 7u32;
-                let p = f();
+                let p: exists 'x. u32 = f();
                 0i32
             }''', 0)
