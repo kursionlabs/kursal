@@ -990,7 +990,52 @@ exposed(package) impl Signatures['k] {
             }
             i = i + 1usize;
         }
-        Result::Ok.((params, premises, inner))
+        Result::Ok.((params, self.combined(@cx, premises)?, inner))
+    }
+
+    // Premises as one list, named ones expanded: an identical one counts once, and two of one trait
+    // with the same inputs must give the same outputs.
+    fn combined(self, @cx: Domain!['k], premises: ArenaVec[Premise['k], 'k]) -> Result[ArenaVec[Premise['k], 'k], SigError['k]] {
+        let out: ArenaVec[Premise['k], 'k] = ArenaVec::new(@cx);
+        var i = 0usize;
+        while i < premises.len(&cx) {
+            let p = premises.at(&cx, i);
+            let inputs = p.args.len(&cx) - self.outputs.get_or(&cx, p.trait_name, 0usize);
+            var duplicate = false;
+            var k = 0usize;
+            while k < out.len(&cx) {
+                let other = out.at(&cx, k);
+                if other.trait_name.eq(&cx, p.trait_name) && same_types(&cx, other.args.slice(@cx, 0usize, inputs), p.args.slice(@cx, 0usize, inputs)) {
+                    if !same_types(&cx, other.args, p.args) {
+                        return sig_error(Buffer!::new().put("premises ").write(&cx, self.shown_premise(@cx, other)).put(" and ").write(&cx, self.shown_premise(@cx, p)).put(" give the same inputs different outputs").save(@cx), no_pos());
+                    }
+                    duplicate = true;
+                }
+                k = k + 1usize;
+            }
+            if !duplicate {
+                out.push(@cx, p);
+            }
+            i = i + 1usize;
+        }
+        Result::Ok.(out)
+    }
+
+    fn shown_premise(self, @cx: Domain!['k], p: Premise['k]) -> Str['k] {
+        let spelling = surface(@cx, p.args, ArenaVec::one(@cx, p.trait_name), ArenaMap::new(@cx));
+        let inputs = p.args.len(&cx) - self.outputs.get_or(&cx, p.trait_name, 0usize);
+        var out = Buffer!::new().write(&cx, spelling.name(&cx, p.trait_name.text())).put("[");
+        var i = 0usize;
+        while i < p.args.len(&cx) {
+            if i == inputs {
+                out = out.put(" -> ");
+            } else if i > 0usize {
+                out = out.put(", ");
+            }
+            out = out.write(&cx, spelling.show(@cx, p.args.at(&cx, i)));
+            i = i + 1usize;
+        }
+        out.put("]").save(@cx)
     }
 
     fn copy_names(self, @cx: Domain!['k], header: Option[S::Forall['k]]) -> Result[ArenaSet[Str['k], Unkeyed, 'k], SigError['k]] {
@@ -1593,7 +1638,7 @@ exposed(package) impl Signatures['k] {
             }
             i = i + 1usize;
         }
-        Result::Ok.((params, premises))
+        Result::Ok.((params, self.combined(@cx, premises)?))
     }
 
     // ---- type aliases
@@ -2051,7 +2096,7 @@ exposed(package) impl Signatures['k] {
             Some(d) => Option::Some.(d.home),
             None => Option::None,
         };
-        Result::Ok.(Sig.{ name: core_name, decl, params: all, premises: outer_premises.concat(@cx, premises), pnames, ptypes, places, ret,
+        Result::Ok.(Sig.{ name: core_name, decl, params: all, premises: self.combined(@cx, outer_premises.concat(@cx, premises))?, pnames, ptypes, places, ret,
                           is_unsafe: node.is_unsafe, home, shared, implicit: implicit_count })
     }
 
@@ -2466,24 +2511,18 @@ exposed(package) impl Signatures['k] {
         Result::Ok.(if needed { b } else { a })
     }
 
-    // The left operand first, giving the right its type; if that fails, the other way round.
+    // An unsuffixed literal takes the other operand's type, so a left one is folded after the right;
+    // otherwise the left operand gives the right its type.
     fn fold_operands(self, @cx: Domain!['k], expr: S::Binop['k], hint: Option[Type['k]], home: Option[ModuleId['k]], evaluate: bool)
         -> Result[(ConstValue['k], ConstValue['k]), SigError['k]] {
-        let first = match self.fold(@cx, expr.left.copy(&cx), hint, home, evaluate) {
-            Ok(a) => match self.fold(@cx, expr.right.copy(&cx), const_type(@cx, self.table, a), home, evaluate) {
-                Ok(b) => Option::Some.((a, b)),
-                Err(_e) => Option::None,
-            },
-            Err(_e) => Option::None,
-        };
-        match first {
-            Some(pair) => Result::Ok.(pair),
-            None => {
-                let b = self.fold(@cx, expr.right.copy(&cx), hint, home, evaluate)?;
-                let a = self.fold(@cx, expr.left.copy(&cx), const_type(@cx, self.table, b), home, evaluate)?;
-                Result::Ok.((a, b))
-            },
+        if unsuffixed(&cx, expr.left.copy(&cx)) && !unsuffixed(&cx, expr.right.copy(&cx)) {
+            let b = self.fold(@cx, expr.right.copy(&cx), hint, home, evaluate)?;
+            let a = self.fold(@cx, expr.left.copy(&cx), const_type(@cx, self.table, b), home, evaluate)?;
+            return Result::Ok.((a, b));
         }
+        let a = self.fold(@cx, expr.left.copy(&cx), hint, home, evaluate)?;
+        let b = self.fold(@cx, expr.right.copy(&cx), const_type(@cx, self.table, a), home, evaluate)?;
+        Result::Ok.((a, b))
     }
 
     // An operation on two integers of one type: its value, wrapped to the type, where both are known
@@ -2594,4 +2633,37 @@ fn shared_of(@cx: Domain!['k], slots: ArenaVec[S::Slot['k], 'k], first: usize) -
 forall 'k.
 fn signatures(@cx: Domain!['k], table: Tables['k], resolver: Resolver['k], counter: Fresh['k]) -> Signatures['k] {
     Signatures::new(@cx, table, resolver, counter)
+}
+
+// A number literal without a suffix, or its negation.
+forall 'k.
+fn unsuffixed(&cx: Domain!['k], expr: Expr['k]) -> bool {
+    let operand = match expr {
+        Unary(u) => if u.op.is(&cx, "-") { u.operand.copy(&cx) } else { return false; },
+        _ => expr,
+    };
+    match operand {
+        Lit(lit) => match lit.kind {
+            Int => lit.suffix.is_none(),
+            Float => lit.suffix.is_none(),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+// Whether two lists of types are the same, one by one.
+forall 'k.
+fn same_types(&cx: Domain!['k], a: ArenaVec[Type['k], 'k], b: ArenaVec[Type['k], 'k]) -> bool {
+    if a.len(&cx) != b.len(&cx) {
+        return false;
+    }
+    var i = 0usize;
+    while i < a.len(&cx) {
+        if !a.at(&cx, i).eq(&cx, b.at(&cx, i)) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    true
 }

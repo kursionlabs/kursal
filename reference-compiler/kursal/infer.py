@@ -535,7 +535,8 @@ class FnInfer:
         self.module, self.sig = module, sig
         # Shared with `premises`: a foreach body's binder is added to the kinds while it is open.
         self.kinds: dict[str, C.Kind] = {p.name: p.kind for p in sig.params}
-        self.assumptions = list(sig.premises) + ([C.Premise(instance.trait, instance.head)] if instance else [])
+        head = C.Premise(instance.trait, instance.head) if instance else None
+        self.assumptions = list(sig.premises) + ([head] if head is not None and head not in sig.premises else [])
         self.premises = Premises(infer, module, self.kinds, self.assumptions)
         # the field path `projection` is typing, from a local
         self.chain: Optional[tuple[str, ...]] = None

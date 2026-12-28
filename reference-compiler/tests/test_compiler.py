@@ -1582,6 +1582,11 @@ SIGNATURES = (
 )
 
 SIGNATURE_ERRORS = (
+    # Two premises of one trait with the same inputs give the same outputs, in either order; and a
+    # constant comparing two unsuffixed literals has no type to give them.
+    "forall Self -> R. trait A { fn zz(x: Self) -> R; }\nforall T, U, V where A[T -> U], A[T -> V]. fn f(x: T) -> u32 { 0u32 }\n",
+    "forall Self -> R. trait A { fn zz(x: Self) -> R; }\nforall T, U, V where A[T -> V], A[T -> U]. fn f(x: T) -> u32 { 0u32 }\n",
+    "const C: bool = 1 < 2;\n",
     # A minus before a parenthesized literal negates a literal that must fit on its own.
     "const N: i8 = -(128i8);\n",
     # Only a trait's arguments take `->`, and an instance head gives a trait's outputs after one.

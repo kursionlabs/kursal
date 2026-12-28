@@ -356,8 +356,30 @@ class Signatures:
             if name not in inner.kinds:
                 fail(f"Copy requires an in-scope type parameter, not {name}")
             inner.kinds[name] = C.COPY
-        premises = tuple(p for trait, args in forall.premises if trait != ("Copy",) for p in self.premise(args, inner))
+        premises = self.combined(p for trait, args in forall.premises if trait != ("Copy",) for p in self.premise(args, inner))
         return params, premises, inner
+
+    def combined(self, premises: Iterable[C.Premise]) -> tuple[C.Premise, ...]:
+        """Premises as one list, named ones expanded: an identical one counts once, and two of one trait with
+        the same inputs must give the same outputs."""
+        out: tuple[C.Premise, ...] = ()
+        for premise in premises:
+            if premise not in out:
+                out += (premise,)
+        by_inputs: dict[tuple[str, tuple[C.Type, ...]], C.Premise] = {}
+        for p in out:
+            inputs = len(p.args) - self.outputs.get(p.trait, 0)
+            other = by_inputs.setdefault((p.trait, p.args[:inputs]), p)
+            if other is not p:
+                fail(f"premises {self.shown_premise(other)} and {self.shown_premise(p)} give the same inputs different outputs")
+        return out
+
+    def shown_premise(self, p: C.Premise) -> str:
+        surface = Surface(p.args, {}, (p.trait,))
+        inputs = len(p.args) - self.outputs.get(p.trait, 0)
+        shown = [surface.show(a) for a in p.args]
+        outputs = f" -> {', '.join(shown[inputs:])}" if inputs < len(shown) else ""
+        return f"{surface.name(p.trait)}[{', '.join(shown[:inputs])}{outputs}]"
 
     def copy_names(self, forall: Optional[S.Forall]) -> set[str]:
         return self.copied(forall.premises if forall else ())
@@ -626,8 +648,8 @@ class Signatures:
             params, _, scope = self.forall(forall, Scope())
             for name in copies:
                 scope.kinds[name] = C.COPY
-            premises = tuple(p for trait, args in node.premises if trait != ("Copy",)
-                             for p in self.premise(args, scope))
+            premises = self.combined(p for trait, args in node.premises if trait != ("Copy",)
+                                     for p in self.premise(args, scope))
         finally:
             self.declaring = declaring
         names = {p.name for p in params}
@@ -764,7 +786,7 @@ class Signatures:
             assert isinstance(decl, Decl)
             name = self.name(decl)
         return Sig(name, decl if isinstance(decl, Decl) else None,
-                   outer + params + implicit, outer_premises + premises, tuple(pnames), tuple(ptypes),
+                   outer + params + implicit, self.combined(outer_premises + premises), tuple(pnames), tuple(ptypes),
                    frozenset(places), ret, node.unsafe if isinstance(node, S.Fn) else True,
                    decl.module if isinstance(decl, Decl) else None, frozenset(shared), len(implicit))
 
@@ -1004,14 +1026,13 @@ class Signatures:
 
     def fold_operands(self, expr: S.Binop, hint: Optional[C.Type], module: Optional[C.ModuleId],
                       evaluate: bool) -> tuple[ConstValue, ConstValue]:
-        """The left operand first, giving the right its type; if that fails, the other way round."""
-        try:
-            a = self.fold(expr.left, hint, module, evaluate=evaluate)
-            b = self.fold(expr.right, a[2], module, evaluate=evaluate)
-        except SigError:
+        """An unsuffixed literal takes the other operand's type, so a left one is folded after the right;
+        otherwise the left operand gives the right its type."""
+        if unsuffixed(expr.left) and not unsuffixed(expr.right):
             b = self.fold(expr.right, hint, module, evaluate=evaluate)
-            a = self.fold(expr.left, b[2], module, evaluate=evaluate)
-        return a, b
+            return self.fold(expr.left, b[2], module, evaluate=evaluate), b
+        a = self.fold(expr.left, hint, module, evaluate=evaluate)
+        return a, self.fold(expr.right, a[2], module, evaluate=evaluate)
 
     def fold_integer(self, expr: S.Binop, a: ConstValue, b: ConstValue, comparison: bool, evaluate: bool) -> ConstValue:
         """An operation on two integers of one type: its value, wrapped to the type, where both are known
@@ -1081,6 +1102,13 @@ def builtin_type(name: str, args: tuple[C.Type, ...], pos: Optional[Position]) -
     if len(args) != 1 or isinstance(args[0], C.Skolem):
         fail(f"{name} requires exactly one type argument", pos)
     return {"Obligation": C.Obligation, "Ownership": C.Ownership, "NonNull": C.NonNull}[name](args[0])
+
+
+def unsuffixed(expr: S.Expr) -> bool:
+    """A number literal without a suffix, or its negation."""
+    if isinstance(expr, S.Unary) and expr.op == "-":
+        expr = expr.operand
+    return isinstance(expr, S.Lit) and expr.kind in ("int", "float") and not expr.suffix
 
 
 def fold_boolean_equality(expr: S.Binop, a: ConstValue, b: ConstValue) -> ConstValue:
