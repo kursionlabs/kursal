@@ -8,9 +8,15 @@ Adding a waiter or unifying types calls `solve`, which scans waiting actions unt
 Each ready action is removed before it runs. Actions may unify types or add waiters; `solving` prevents
 nested solver loops, so the outer loop picks up the resulting work.
 
+Divergence is a constraint on types, never on the expression written: Fits(actual, expected) holds at
+once when the actual type is `!`, unifies the two when it is known to be anything else, and otherwise
+waits (`fits`). A join (the arms of a `match`, the operands of an operator rule) is `!` when every type
+joined is (`joined`), and a block diverges when one of its statements has type `!` (`diverging`). What
+still waits once the whole body has been walked is settled in stages (`quiesce`).
+
 Nothing has a default: a `pack`'s type comes from where it is used, and an integer literal's from
-context or a suffix. `finish` drains ready work, rejects packs and waiters whose types nothing
-determined and undetermined numeric literals, then replaces solved metavariables in recorded AST types
+context or a suffix. `finish` settles what waits (`quiesce`), rejects packs and waiters whose types
+nothing determined and undetermined numeric literals, then replaces solved metavariables in recorded AST types
 and call annotations for lowering.
 
 Results are recorded on the AST for lowering:
@@ -38,7 +44,7 @@ from .types import (FOREACH_OF_FOREACH, POINTER_TO_SUM, Surface, brand_differenc
 from .types import children as type_children
 from .termination import check_instance_termination
 from .coherence import check_coherence, check_coverage
-from .unify import Candidates, Meta, ground, instantiate, match_head, prune, unify, zonk
+from .unify import Candidates, Meta, ground, instantiate, match_head, metas, prune, unify, zonk
 
 INTS = set(C.INTEGERS)
 FLOATS = C.FLOATS
@@ -485,6 +491,38 @@ class Premises:
                    for p in inst.params if p.kind == C.COPY)
 
 
+@dataclass(eq=False)
+class Waiter:
+    """A requirement waiting on inference variables: `action` runs once `ready()` holds. `produces` gives
+    the unsolved variables the waiting operation will determine. A Fits, or a block that may diverge, has
+    `settle`, what `quiesce` does with it if it still waits, and `subject`, the types it waits on, with the
+    Fits's `expected` type; an `optional` one is dropped if it never becomes ready."""
+    ready: Callable[[], bool]
+    action: Callable[[], None]
+    pos: Optional[Position]
+    produces: Optional[Callable[[], set[Meta]]] = None
+    settle: Optional[Callable[[], None]] = None
+    subject: tuple[C.Type, ...] = ()
+    expected: Optional[C.Type] = None
+    optional: bool = False
+
+
+def decided(ty: C.Type) -> bool:
+    """Whether `ty` is known to be `!` or known not to be: its head is known, or it is a numeric literal's."""
+    ty = prune(ty)
+    return not isinstance(ty, Meta) or ty.kind in ("int", "float")
+
+
+def diverges(ty: C.Type) -> bool:
+    return isinstance(prune(ty), C.Never)
+
+
+def produced(args: Sequence[C.Type], inputs: int) -> set[Meta]:
+    """What a trait's waiting premise determines: the variables of its outputs that are not of its inputs."""
+    known = {m for a in args[:inputs] for m in metas(a)}
+    return {m for a in args[inputs:] for m in metas(a)} - known
+
+
 class FnInfer:
     """The inference of one function body: its scopes and locals, the requirements waiting on its inference
     variables and the checks deferred to its end (`finish`). Each body has its own, so nothing carries from
@@ -501,7 +539,7 @@ class FnInfer:
         self.premises = Premises(infer, module, self.kinds, self.assumptions)
         # the field path `projection` is typing, from a local
         self.chain: Optional[tuple[str, ...]] = None
-        self.waiting: list[tuple[Callable[[], bool], Callable[[], None], Optional[Position]]] = []
+        self.waiting: list[Waiter] = []
         # each `pack`'s type, which where it is used must determine, and its position
         self.packs: list[tuple[C.Type, Optional[Position]]] = []
         self.recorded: list[S.Expr | S.Pattern | S.Case] = []
@@ -546,7 +584,7 @@ class FnInfer:
 
     def finish(self) -> None:
         """Finish pending inference, report unresolved requirements, and normalize annotations for lowering."""
-        self.solve()
+        self.quiesce()
         self.report_unknown_packs()
         self.report_waiting()
         self.report_undetermined_literals()
@@ -566,9 +604,9 @@ class FnInfer:
 
     def report_waiting(self) -> None:
         """A requirement still waiting has a type nothing determined."""
-        if self.waiting:
-            _, _, pos = self.waiting[0]
-            fail("a type here is not known yet; annotate it", pos)
+        for waiter in self.waiting:
+            if not waiter.optional:
+                fail("a type here is not known yet; annotate it", waiter.pos)
 
     def report_undetermined_literals(self) -> None:
         for m in self.literals:
@@ -642,14 +680,101 @@ class FnInfer:
                     call.target = zonk(call.target)
 
     # ---- the solver
-    def wait(self, ready: Callable[[], bool], action: Callable[[], None], pos: Optional[Position] = None) -> None:
-        """Run `action()` once `ready()` holds."""
-        self.waiting.append((ready, action, pos))
+    def wait(self, ready: Callable[[], bool], action: Callable[[], None], pos: Optional[Position] = None,
+             produces: Sequence[C.Type] | Callable[[], set[Meta]] = ()) -> None:
+        """Run `action()` once `ready()` holds; `produces`, the types (or a function giving the variables)
+        the action determines."""
+        made = produces if callable(produces) else (lambda: {m for t in produces for m in metas(t)}) if produces else None
+        self.waiting.append(Waiter(ready, action, pos, made))
         self.solve()
 
-    def later(self, ty: C.Type, action: Callable[[], None], pos: Optional[Position] = None) -> None:
+    def later(self, ty: C.Type, action: Callable[[], None], pos: Optional[Position] = None,
+              produces: Sequence[C.Type] = ()) -> None:
         """Run `action()` once the head of the type `ty` is known."""
-        self.wait(lambda: not isinstance(prune(ty), Meta), action, pos)
+        self.wait(lambda: not isinstance(prune(ty), Meta), action, pos, produces)
+
+    def fits(self, actual: C.Type, expected: C.Type, pos: Optional[Position], *, flip: bool = False,
+             failed: Optional[Callable[[], None]] = None) -> None:
+        """Fits(actual, expected): a value of type `!` fits any type, and one of any other type is of the
+        expected type. Decided once the actual type's head is known; `quiesce` settles it otherwise.
+        `flip` unifies expected with actual, for the order a message names them in; `failed` reports a
+        mismatch in place of the usual message."""
+        def equal() -> None:
+            a, b = (expected, actual) if flip else (actual, expected)
+            if failed is None:
+                self.unify(a, b, pos)
+            elif unify(a, b):
+                self.solve()
+            else:
+                failed()
+
+        def known() -> None:
+            if not diverges(actual):
+                equal()
+        if decided(actual):
+            known()
+            return
+        self.waiting.append(Waiter(lambda: decided(actual), known, pos, settle=equal, subject=(actual,), expected=expected))
+        self.solve()
+
+    def joined(self, types: Sequence[C.Type], result: C.Type) -> None:
+        """`result`, which each of `types` fits, is `!` when every one of them is: no value reaches it."""
+        def known() -> None:
+            if all(diverges(t) for t in types) and isinstance(prune(result), Meta):
+                self.unify(result, C.Never())
+        self.waiting.append(Waiter(lambda: all(decided(t) for t in types) or any(decided(t) and not diverges(t) for t in types),
+                                   known, None, optional=True))
+        self.solve()
+
+    def diverging(self, outcomes: Sequence[C.Type], ty: C.Type, pos: Optional[Position]) -> C.Type:
+        """The type of a block whose statements have types `outcomes` and whose tail has type `ty`: `!` if a
+        statement has type `!`, else `ty`. A statement of a type not yet known is settled by `quiesce` as one
+        that does not diverge."""
+        if any(diverges(t) for t in outcomes):
+            return C.Never()
+        open_types = tuple(t for t in outcomes if not decided(t))
+        if not open_types:
+            return ty
+        result = Meta()
+
+        def known() -> None:
+            self.unify(result, C.Never() if any(diverges(t) for t in open_types) else ty, pos)
+        self.waiting.append(Waiter(lambda: any(diverges(t) for t in open_types) or all(decided(t) for t in open_types),
+                                   known, pos, settle=lambda: self.unify(result, ty, pos), subject=open_types))
+        self.solve()
+        return result
+
+    def quiesce(self) -> None:
+        """Settle the Fits still waiting once the whole body is walked, in stages, solving after each:
+        (1) only `!` fits `!`, so a Fits whose expected type is `!` makes its actual type `!`, to a fixed
+        point; (2) every Fits whose actual type mentions no variable a waiting operation will determine
+        unifies the two, all at once; (3) repeat from (1) while anything changes; (4) for a cycle, where
+        none qualifies, every remaining Fits unifies its two types at once. A block that may diverge
+        settles as a Fits does, as one that does not."""
+        self.solve()
+        while True:
+            pending = [w for w in self.waiting if w.settle is not None]
+            if not pending:
+                return
+            never = [w for w in pending if w.expected is not None and diverges(w.expected)]
+            if never:
+                self.settle(never)
+                continue
+            made = {m for w in self.waiting if w.produces is not None for m in w.produces()}
+            free = [w for w in pending if not any(m in made for t in w.subject for m in metas(t))]
+            self.settle(free or pending)
+
+    def settle(self, chosen: list[Waiter]) -> None:
+        """Settle every waiter of `chosen`, then solve."""
+        self.waiting = [w for w in self.waiting if all(w is not c for c in chosen)]
+        self.solving = True
+        try:
+            for waiter in chosen:
+                assert waiter.settle is not None
+                waiter.settle()
+        finally:
+            self.solving = False
+        self.solve()
 
     def solve(self) -> None:
         """Drain ready actions; a nested call leaves its work to the active solver loop."""
@@ -663,8 +788,8 @@ class FnInfer:
                 # followed by the ones added during the pass.
                 pending, self.waiting, kept = self.waiting, [], []
                 for item in pending:
-                    if item[0]():
-                        item[1]()
+                    if item.ready():
+                        item.action()
                     else:
                         kept.append(item)
                 progress = len(kept) < len(pending)
@@ -692,15 +817,8 @@ class FnInfer:
         return f"brand mismatch: {both}" + (f"; {where}" if where else "")
 
     def coerce(self, actual: C.Type, expected: Optional[C.Type], pos: Optional[Position]) -> None:
-        if expected is not None and not isinstance(prune(actual), C.Never):
-            self.unify(actual, expected, pos)
-
-    def join(self, a: C.Type, b: C.Type, pos: Optional[Position]) -> C.Type:
-        if isinstance(prune(a), C.Never):
-            return b
-        if not isinstance(prune(b), C.Never):
-            self.unify(a, b, pos)
-        return a
+        if expected is not None:
+            self.fits(actual, expected, pos)
 
     def shape(self, ty: C.Type, pos: Optional[Position] = None) -> C.Type:
         """The structure of `ty`, needed now: a type still unknown is an error."""
@@ -738,7 +856,8 @@ class FnInfer:
     def require(self, trait: str, args: Sequence[C.Type], pos: Optional[Position]) -> None:
         """Discharge a premise once its input arguments are known."""
         n = self.infer.inputs.get(trait, len(args))
-        self.wait(lambda: all(ground(a) for a in args[:n]), lambda: self.discharge(trait, args, n, pos), pos)
+        self.wait(lambda: all(ground(a) for a in args[:n]), lambda: self.discharge(trait, args, n, pos), pos,
+                  lambda: produced(args, n))
 
     def discharge(self, trait: str, args: Sequence[C.Type], input_count: int, pos: Optional[Position]) -> None:
         """An assumption or a unique matching instance solves the output arguments."""
@@ -863,44 +982,40 @@ class FnInfer:
     def block(self, block: S.Block) -> C.Type:
         self.scopes.append(Level())
         try:
-            diverges = False
-            for s in block.stmts:
-                diverges |= self.stmt(s)
+            outcomes = [t for t in map(self.stmt, block.stmts) if t is not None]
             # A block diverges after a statement that diverges, its tail checked all the same.
             ty = self.expr(block.tail) if block.tail is not None else C.UNIT
-            if diverges:
-                ty = C.Never()
+            ty = self.diverging(outcomes, ty, block.pos)
         finally:
             self.scopes.pop()
         return self.record(block, ty)
 
-    def stmt(self, stmt: S.Statement) -> bool:
-        """Type one statement; True when it cannot complete normally."""
+    def stmt(self, stmt: S.Statement) -> Optional[C.Type]:
+        """Type one statement; the type that, if `!`, makes it one that cannot complete normally."""
         match stmt:
             case S.Let(brands=brands) if brands:
-                return self.let_exists(stmt)
+                self.let_exists(stmt)
             case S.Let(pattern=pattern, type=ty, value=value, pos=pos):
                 want = self.type(ty) if ty is not None else None
                 got = self.check(value, want)
                 self.pattern(pattern, want or got, pos, stmt.mutable)
-                return isinstance(prune(got), C.Never)
+                return got
             case S.Const(name=name, type=ty, value=value):
                 want = self.type(ty)
                 stmt.folded = self.sigs.typed(name, value, want, self.module)
                 stmt.binder = self.bind(name, want).id
             case S.Assign(target=target, value=value):
-                return isinstance(prune(self.check(value, self.place_type(target, assign=True))), C.Never)
+                return self.check(value, self.place_type(target, assign=True))
             case S.ExprStmt(value=value):
-                return isinstance(prune(self.expr(value)), C.Never)
+                return self.expr(value)
             case _:
                 assert_never(stmt)
-        return False
+        return None
 
-    def let_exists(self, stmt: S.Let) -> bool:
-        package = self.shape(self.expr(stmt.value), stmt.pos)
+    def let_exists(self, stmt: S.Let) -> None:
+        """The brands it opens come from what it writes; the package's type, once known, gives the payload."""
+        value = self.expr(stmt.value)
         form = "var exists" if stmt.mutable else "let exists"
-        if not isinstance(package, C.Exists) or len(package.binders) != len(stmt.brands):
-            fail(f"{form} opens {counted(len(stmt.brands), 'brand')} of {self.infer.shown(zonk(package))}", stmt.pos)
         names = tuple(b[1:] for b in stmt.brands)
         if len(set(names)) != len(names):
             fail("an existential opening repeats a brand name", stmt.pos)
@@ -912,11 +1027,17 @@ class FnInfer:
         if stmt.pos is not None:
             self.infer.origins.update((label, stmt.pos) for label in labels)
         self.scopes[-1].brands.update(zip(names, labels))
-        payload = subst(package.body, {b: C.Skolem(l) for b, l in zip(package.binders, labels)})
+        payload = Meta()
+
+        def known() -> None:
+            package = self.shape(value, stmt.pos)
+            if not isinstance(package, C.Exists) or len(package.binders) != len(labels):
+                fail(f"{form} opens {counted(len(labels), 'brand')} of {self.infer.shown(zonk(package))}", stmt.pos)
+            self.unify(payload, subst(package.body, {b: C.Skolem(l) for b, l in zip(package.binders, labels)}), stmt.pos)
+        self.later(value, known, stmt.pos, (payload,))
         if stmt.type is not None:
             self.unify(payload, self.type(stmt.type), stmt.pos)
         self.pattern(stmt.pattern, payload, stmt.pos, stmt.mutable)
-        return False
 
     def pattern(self, pattern: S.Pattern, ty: C.Type, pos: Optional[Position], mutable: bool = False) -> None:
         pattern.ty = ty
@@ -938,7 +1059,7 @@ class FnInfer:
                             fail(f"pattern does not match {self.infer.shown(zonk(ty))}", pos)
                     for t, a in zip(types, actual):
                         self.unify(t, a, pos)
-                self.later(ty, known, pos)
+                self.later(ty, known, pos, types)
                 for q, t in zip(elems, types):
                     self.pattern(q, t, pos, mutable)
             case S.PStruct(fields=pfields, rest=rest):
@@ -956,7 +1077,7 @@ class FnInfer:
                         self.unify(t, fields[name], pos)
                     bundle.types.update({n: t for n, t in s.fields if n not in field_types})
                     bundle.filled = True
-                self.later(ty, known, pos)
+                self.later(ty, known, pos, list(field_types.values()))
                 for name, q in pfields:
                     self.pattern(q, field_types[name], pos, mutable)
                 if rest:
@@ -1021,9 +1142,8 @@ class FnInfer:
             return self.apply(((expr.cond, "bool"), (expr.then, "t"), (expr.other, "t")), "t", expr.pos)
         self.apply(((expr.cond, "bool"),), "()", expr.pos)
         then = self.expr(expr.then)
-        if not isinstance(prune(then), C.Never) and not unify(then, C.UNIT):
-            fail(f"an `if` without `else` has type (), but its block has type {self.infer.shown(zonk(then))}", expr.pos)
-        self.solve()
+        self.fits(then, C.UNIT, expr.pos, failed=lambda: fail(
+            f"an `if` without `else` has type (), but its block has type {self.infer.shown(zonk(then))}", expr.pos))
         return C.UNIT
 
     def expr_prefix(self, expr: S.Unary) -> C.Type:
@@ -1044,6 +1164,8 @@ class FnInfer:
 
         def known() -> None:
             ty = zonk(operand)
+            if isinstance(ty, C.Never):
+                return
             name = ty.name if isinstance(ty, C.Prim) else None
             integer, numeric = name in INTS, name in INTS | FLOATS
             if unary:
@@ -1075,16 +1197,19 @@ class FnInfer:
         if expr.op in {"&&", "||"}:
             return self.apply(((expr.left, "bool"), (expr.right, "bool")), "bool", expr.pos, left)
         assert expr.op in COMPARE | ARITH
-        result = self.apply(((expr.left, "t"), (expr.right, "t")), "bool" if expr.op in COMPARE else "t", expr.pos, left)
-        operand = expr.right.ty if isinstance(prune(left), C.Never) else left
-        self.require_primitive(expr.op, operand, expr.pos)
+        variables: dict[str, C.Type] = {}
+        result = self.apply(((expr.left, "t"), (expr.right, "t")), "bool" if expr.op in COMPARE else "t", expr.pos, left,
+                            variables)
+        self.require_primitive(expr.op, variables["t"], expr.pos)
         return result
 
     def apply(self, premises: Sequence[tuple[S.Expr, str]], result: str, pos: Optional[Position],
-              first: Optional[C.Type] = None) -> C.Type:
-        """Each premise pairs an expression with a type pattern; variables are shared by the rule. `first`, if
-        given, is the first premise's type, inferred already."""
-        variables: dict[str, C.Type] = {}
+              first: Optional[C.Type] = None, variables: Optional[dict[str, C.Type]] = None) -> C.Type:
+        """Each premise pairs an expression with a type pattern; variables are shared by the rule, and given
+        in `variables`. `first`, if given, is the first premise's type, inferred already. A child fits its
+        pattern; a variable only children that diverge feed is `!`."""
+        variables = {} if variables is None else variables
+        feeds: dict[str, list[C.Type]] = {}
 
         def pattern(pattern_text: str) -> C.Type:
             if pattern_text.startswith("*"):
@@ -1092,9 +1217,12 @@ class FnInfer:
             return CONSTANTS.get(pattern_text) or variables.setdefault(pattern_text, Meta())
         for n, (child, p) in enumerate(premises):
             got = first if n == 0 and first is not None else self.expr(child)
-            if not isinstance(prune(got), C.Never):       # a child that diverges fits anywhere
-                self.unify(got, pattern(p), pos)
-        return pattern(result) if result in CONSTANTS or result in variables else C.Never()
+            self.fits(got, pattern(p), pos)
+            if p.lstrip("*") in variables:
+                feeds.setdefault(p.lstrip("*"), []).append(got)
+        for name, types in feeds.items():
+            self.joined(types, variables[name])
+        return pattern(result)
 
     def expr_lit(self, expr: S.Lit) -> C.Type:
         match expr:
@@ -1456,15 +1584,19 @@ class FnInfer:
         else:
             ty = self.expr(scrutinee)
         self.later(ty, lambda: self.require_visible_shape(ty, expr.pos), expr.pos)
-        result = None
+        if not expr.arms:
+            return C.Never()
+        result, arms = Meta(), []
         for arm in expr.arms:
             self.scopes.append(Level())
             for case in arm.cases:
                 self.case(case, ty, expr.lent, len(arm.cases) == 1, expr.pos, exclusive)
             arm_ty = self.expr(arm.body)
             self.scopes.pop()
-            result = arm_ty if result is None else self.join(result, arm_ty, arm.pos)
-        return result if result is not None else C.Never()
+            self.fits(arm_ty, result, arm.pos, flip=True)
+            arms.append(arm_ty)
+        self.joined(arms, result)
+        return result
 
     def case(self, case: S.Case, ty: C.Type, lent: bool, alone: bool, pos: Optional[Position],
              exclusive: bool = False) -> None:
@@ -1488,13 +1620,17 @@ class FnInfer:
             return
         assert case.path is not None
         ref = case.path.ref
-        if ref is None:                         # a bare label: a variant of the scrutinee's sum
+        if ref is None:                         # a bare label: a variant of the scrutinee's sum, once it is known
             name = case.path.names[0]
-            shape = self.shape(ty, pos)
-            variants = dict(shape.variants) if isinstance(shape, C.Enum) else {}
-            if name not in variants:
-                fail(f"{self.infer.shown(zonk(ty))} has no variant {name}", case.pos or pos)
-            payload = variants[name]
+            payload: C.Type = Meta()
+
+            def variant() -> None:
+                shape = self.shape(ty, pos)
+                variants = dict(shape.variants) if isinstance(shape, C.Enum) else {}
+                if name not in variants:
+                    fail(f"{self.infer.shown(zonk(ty))} has no variant {name}", case.pos or pos)
+                self.unify(payload, variants[name], pos)
+            self.later(ty, variant, pos, (payload,))
         else:
             assert ref[0] == "variant"
             _, enum_decl, name = ref
@@ -1509,12 +1645,15 @@ class FnInfer:
             return
         if not alone:
             fail("a grouped arm binds no payload", pos)
-        if len(binders) == 1:
-            types = [payload]
-        elif isinstance(payload, C.Tuple) and len(payload.elems) == len(binders):
-            types = list(payload.elems)
-        else:
-            fail(f"variant {name} does not carry {counted(len(binders), 'value')}", pos)
+        types = [payload] if len(binders) == 1 else [Meta() for _ in binders]
+        if len(binders) > 1:                    # several binders: the payload's tuple, once it is known
+            def elements() -> None:
+                carried = self.shape(payload, pos)
+                if not (isinstance(carried, C.Tuple) and len(carried.elems) == len(binders)):
+                    fail(f"variant {name} does not carry {counted(len(binders), 'value')}", pos)
+                for t, e in zip(types, carried.elems):
+                    self.unify(t, e, pos)
+            self.later(payload, elements, pos, types)
         case.binder_ids = [None if b == "_" else self.bind(b, t, mutable=exclusive).id for b, t in zip(binders, types)]
 
     def expr_closure(self, expr: S.Closure, lent: str = "") -> C.Type:
@@ -1586,17 +1725,7 @@ class FnInfer:
         return result
 
     def expr_foreach(self, expr: S.Foreach) -> C.Type:
-        operand = zonk(self.expr(expr.source))
-        if isinstance(operand, Meta):
-            operand = self.shape(operand, expr.pos)
-        # A value of a foreach type is mapped (the map form): the result has its source, binder and
-        # pattern, and each item is a component of the value. Anything else is the source itself.
-        source = operand.source if isinstance(operand, C.Foreach) else operand
-        if isinstance(source, C.Foreach):
-            fail(FOREACH_OF_FOREACH, expr.pos)
-        if self.types.points_to_sum(source, self.kinds):
-            fail(POINTER_TO_SUM, expr.pos)
-        self.require("Exposed", (source,), expr.pos)
+        operand = self.expr(expr.source)
         # Each `foreach` binds a binder of its own, named after the one written, as `F#F12` for `F`.
         written = expr.binder or ""
         if written and (any(p.name == written for p in self.sig.params) or
@@ -1606,19 +1735,36 @@ class FnInfer:
         self.foreaches[binder] = (expr.name, expr.pos)
         self.kinds[binder] = C.ANY
         outer = self.open_binders
-        item: C.Type
-        if isinstance(operand, C.Foreach):
-            indirect, item = operand.indirect, mapped_component(operand, C.Named(binder))
-        else:
-            indirect = isinstance(self.shape(source, expr.pos), C.Ptr)
-            item = C.Ptr(C.Named(binder)) if indirect else C.Named(binder)
+        # The item is bound now and related to the source once the source's type is known; so is the
+        # result, once the body's is too.
+        item, result = Meta(), Meta()
+        form: list[tuple[bool, C.Type]] = []
+
+        def known_item() -> None:
+            # A value of a foreach type is mapped (the map form): the result has its source, binder and
+            # pattern, and each item is a component of the value. Anything else is the source itself.
+            value = zonk(operand)
+            source = value.source if isinstance(value, C.Foreach) else value
+            if isinstance(source, C.Foreach):
+                fail(FOREACH_OF_FOREACH, expr.pos)
+            if self.types.points_to_sum(source, self.kinds):
+                fail(POINTER_TO_SUM, expr.pos)
+            self.require("Exposed", (source,), expr.pos)
+            if isinstance(value, C.Foreach):
+                indirect, component = value.indirect, mapped_component(value, C.Named(binder))
+            else:
+                indirect = isinstance(self.shape(source, expr.pos), C.Ptr)
+                component = C.Ptr(C.Named(binder)) if indirect else C.Named(binder)
+            form.append((indirect, source))
+            self.unify(item, component, expr.pos)
+        self.later(operand, known_item, expr.pos, (item,))
         self.open_binders = (*outer, binder)
         frame = Frame()
         self.frames.append(frame)
         self.scopes.append(Level())
         expr.name_id = self.bind(expr.name, item).id
         self.loops.append(0)
-        body = zonk(self.expr(expr.body))
+        body = self.expr(expr.body)
         self.loops.pop()
         self.scopes.pop()
         self.frames.pop()
@@ -1626,7 +1772,12 @@ class FnInfer:
         expr.captures = tuple(Capture(name, local.id) for name, local, _ in frame.locals)
         # The body runs once for each component, so what it captures is used as many times.
         self.capture_checks.extend((name, local.type, pos) for name, local, pos in frame.locals)
-        return C.Foreach(binder, indirect, source, body)
+
+        def known_result() -> None:
+            indirect, source = form[0]
+            self.unify(result, C.Foreach(binder, indirect, source, zonk(body)), expr.pos)
+        self.later(operand, known_result, expr.pos, (result,))
+        return result
 
     def expr_cast(self, expr: S.Cast) -> C.Type:
         self.expr(expr.value)
@@ -1665,7 +1816,7 @@ class FnInfer:
         """`x?` unwraps success or returns failure, from core's Option or Result."""
         operand, returned, result = self.expr(expr.value), self.returns[-1], Meta()
         self.wait(lambda: not isinstance(prune(operand), Meta) and not isinstance(prune(returned), Meta),
-                  lambda: self.unify(result, self.resolve_try(expr, operand, returned)), expr.pos)
+                  lambda: self.unify(result, self.resolve_try(expr, operand, returned)), expr.pos, (result,))
         return result
 
     def resolve_try(self, expr: S.Try, operand: C.Type, returned: C.Type) -> C.Type:
@@ -1753,7 +1904,7 @@ class FnInfer:
                 self.unify(result, s.elems[expr.index], expr.pos)
             else:
                 fail(f"{self.infer.shown(zonk(owner))} has no component {expr.name if isinstance(expr, S.Field) else expr.index}", expr.pos)
-        self.later(owner, component, expr.pos)
+        self.later(owner, component, expr.pos, (result,))
         return self.record(expr, result)
 
     def captured_place(self, name: str, local: Local, verb: str, lend: str, pos: Optional[Position]) -> None:
@@ -1855,7 +2006,7 @@ class FnInfer:
                 fail(f"{self.infer.shown(zonk(callee))} is not callable", expr.pos)
             self.bind_operands(expr, got, ptypes, places, shared)
             self.unify(result, ret, expr.pos)
-        self.later(callee, known, expr.pos)
+        self.later(callee, known, expr.pos, (result,))
         return result
 
     def operands(self, args: tuple[S.Expr, ...]) -> list[Operand]:
@@ -1994,12 +2145,13 @@ class FnInfer:
                     operand = self.expr(arg)
 
                 def known_enum() -> None:
+                    if diverges(operand):
+                        return
                     self.require_visible_shape(operand, arg.pos)
                     if not isinstance(self.shape(operand, arg.pos), C.Enum):
                         fail("enum_variant requires an enum operand", arg.pos)
 
-                if not isinstance(prune(operand), C.Never):
-                    self.later(operand, known_enum, arg.pos)
+                self.later(operand, known_enum, arg.pos)
                 return C.U32 if lent else C.Tuple((operand, C.U32))
             case "sizeof":
                 target = self.type(targs[0])
@@ -2056,7 +2208,8 @@ class FnInfer:
         receiver_ty = self.place_type(receiver, lend=lent_receiver) if lent_receiver else self.expr(receiver)
         actual = Receiver(receiver, lent_receiver)
         got, result = [None] + self.operands(expr.args), Meta()
-        self.later(receiver_ty, lambda: self.unify(result, self.resolve_method(expr, receiver_ty, name, actual, got), expr.pos), expr.pos)
+        self.later(receiver_ty, lambda: self.unify(result, self.resolve_method(expr, receiver_ty, name, actual, got), expr.pos), expr.pos,
+                   (result,))
         return result
 
     def resolve_method(self, expr: S.Call, receiver_ty: C.Type, name: str, receiver: Receiver, got: Sequence[Optional[Operand]]) -> C.Type:
@@ -2194,7 +2347,7 @@ class FnInfer:
             for operand, want in zip(operands, params):
                 self.unify(operand, types[want], expr.pos)
             self.unify(out, types[result], expr.pos)
-        self.later(pointer, known, expr.pos)
+        self.later(pointer, known, expr.pos, (out,))
         return out
 
 

@@ -69,6 +69,25 @@ VISIBILITY_ERRORS = (
 CONTEXT = "use std::arena::Domain!;\nuse std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::str::Str;\n"
 
 INFERENCES = (
+    # Divergence is a constraint on types, not on what is written: a value of type `!` fits any type,
+    # though its type is known only later. A closure's body, a statement, an operand and an argument
+    # whose method is found once a later argument fixes the receiver's type; a join of two that diverge;
+    # a value fit to `!`, whose type becomes `!` before anything else is settled.
+    ("struct W { n: u32 }\nfn die(w: W) -> ! { die(w) }\nimpl W { fn die(self) -> ! { die(self) } }\nforall T. fn make() -> T { make[T]() }\nforall T. fn id(x: T) -> T { x }\nfn run(&f: closure(W) -> u32) -> u32 { 0u32 }\nfn g() -> u32 { run(&|w| w.die()) }\n"),
+    ("struct W { n: u32 }\nfn die(w: W) -> ! { die(w) }\nimpl W { fn die(self) -> ! { die(self) } }\nforall T. fn make() -> T { make[T]() }\nforall T. fn id(x: T) -> T { x }\nfn run(&f: closure(!) -> u32) -> u32 { 0u32 }\nfn g() -> u32 { run(&|x| x) }\n"),
+    ("struct W { n: u32 }\nfn die(w: W) -> ! { die(w) }\nimpl W { fn die(self) -> ! { die(self) } }\nforall T. fn make() -> T { make[T]() }\nforall T. fn id(x: T) -> T { x }\nfn f(w: W) -> u32 { w.die(); let _: W = w; }\n"),
+    ("struct W { n: u32 }\nfn die(w: W) -> ! { die(w) }\nimpl W { fn die(self) -> ! { die(self) } }\nforall T. fn make() -> T { make[T]() }\nforall T. fn id(x: T) -> T { x }\nfn f(w: W) -> u32 { make() + w.die() }\n"),
+    ("struct W { n: u32 }\nfn die(w: W) -> ! { die(w) }\nimpl W { fn die(self) -> ! { die(self) } }\nforall T. fn make() -> T { make[T]() }\nforall T. fn id(x: T) -> T { x }\nfn use_w(n: u32, w: W) -> u32 { n }\nfn f() -> u32 { let w = make(); use_w(w.die(), w) }\n"),
+    ("struct W { n: u32 }\nfn die(w: W) -> ! { die(w) }\nimpl W { fn die(self) -> ! { die(self) } }\nforall T. fn make() -> T { make[T]() }\nforall T. fn id(x: T) -> T { x }\nfn f(w: W, c: bool) -> u32 { let r = if c { w.die() } else { die(w) }; r }\n"),
+    ("struct W { n: u32 }\nfn die(w: W) -> ! { die(w) }\nimpl W { fn die(self) -> ! { die(self) } }\nforall T. fn make() -> T { make[T]() }\nforall T. fn id(x: T) -> T { x }\nfn f() -> u32 { let x = make(); let y = id(x); let _: ! = y; let _: u32 = x; 0u32 }\n"),
+    # A bare label, a case's payload tuple, a `let exists` and a `foreach` wait for the type of what they
+    # take apart.
+    ("forall T. exposed enum Opt { Some(T), None }\n"
+     "fn f() -> u32 { let x = Opt::None; let y = match x { Some(a, b) => a, None => 0u32 }; let _: Opt[(u32, u32)] = x; y }\n"),
+    ("forall T. fn make() -> T { make[T]() }\n"
+     "fn f() -> u32 { let p = make(); let exists 'a. w = p; let q: exists 'b. core::cap::Brand['b] = p; 0u32 }\n"),
+    ("forall T. fn make() -> T { make[T]() }\n"
+     "fn f() -> u32 { let p = make(); let w = foreach t of p { (t, 1u8) }; let q: (u32, u32) = p; 0u32 }\n"),
     # A module's own Option and Str change nothing that `?` and a string literal mean.
     ("forall T. enum Option { Some(T), None }\nforall 'k. struct Str { n: u32 }\n"
      'fn f(x: core::option::Option[u32]) -> core::option::Option[u32] { let s = "hi"; let y = x?; core::option::Option::Some.(y) }\n'),
@@ -325,6 +344,17 @@ INFERENCES = (
 )
 
 INFER_ERRORS = (
+    # The scrutinee's type, known only after the match, still decides its labels and payloads; and a
+    # package's, after the `let exists`, how many brands it has.
+    ("forall T. exposed enum Opt { Some(T), None }\n"
+     "fn f() -> u32 { let x = Opt::None; let y = match x { Some(a, b, c) => a, None => 0u32 }; let _: Opt[(u32, u32)] = x; y }\n",
+     "2:44: variant Some does not carry 3 values"),
+    ("forall T. exposed enum Opt { Some(T), None }\n"
+     "fn f() -> u32 { let x = Opt::None; let y = match x { Nope(a) => a, None => 0u32 }; let _: Opt[u32] = x; y }\n",
+     "2:54: Opt[_] has no variant Nope"),
+    ("forall T. fn make() -> T { make[T]() }\n"
+     "fn f() -> u32 { let p = make(); let exists 'x, 'y. w = p; let q: exists 'b. core::cap::Brand['b] = p; 0u32 }\n",
+     "2:33: let exists opens 2 brands of exists 'b. Brand['b]"),
     # `while` is `()`, whatever its condition; a statement diverges only where its value is `!`, so a
     # tuple of a value that diverges does not; the tail after a statement that diverges is checked.
     ("fn f() -> u32 { while true { } }\n", "1:15: type mismatch: () and u32"),
@@ -390,10 +420,10 @@ INFER_ERRORS = (
     (CONTEXT + "forall 'k. fn f(@cx: Domain!['k], s: Str['k]) -> Buffer! {\n"
      "    Buffer!::new().writef_with(@cx, f\"{s}\")\n}\n",
      "an & parameter takes `&place`"),
-    # A label's scrutinee whose type is not known yet is reported at the match; one whose type is solved is
-    # named solved.
+    # A label's scrutinee whose type nothing determines is reported at the match; one whose type is solved
+    # is named solved.
     ('forall T. fn g() -> T { g() }\nfn f() -> u32 {\n    match g() {\n        Some(x) => 0u32,\n        _ => 1u32,\n    }\n}\n',
-     '3:5: the type here is not known yet'),
+     '3:5: a type here is not known yet'),
     ('use std::option::Option;\nfn f() -> u32 {\n    let o = Option::None;\n    let u: Option[u8] = o;\n'
      '    match o {\n        Nothing => 0u32,\n        _ => 1u32,\n    }\n}\n', '6:9: Option[u8] has no variant Nothing'),
     ('fn f() -> u32 { let g = |x| x.0; 0u32 }\n', 'a type here is not known yet'),
@@ -532,7 +562,7 @@ INFER_ERRORS = (
      "    fn discharge(r: std::cap::Split!['k, 'p, 'a, 'b], owed: u32) -> std::cap::Tag!['k, 'p] { std::process::trap() }\n}\n",
      '1:24: an instance of Discharge belongs in the package that declares Discharge or Split!'),
     ('trait Show { fn show(x: Self) -> u32; }\nfn f() -> u32 { let s = Show; 0u32 }\n', 'is not a value'),
-    ("fn f() -> u32 { let g = |x| { let exists 'a. y = x; 0u32 }; 0u32 }\n", 'the type here is not known yet'),
+    ("fn f() -> u32 { let g = |x| { let exists 'a. y = x; 0u32 }; 0u32 }\n", 'a type here is not known yet'),
     ('exposed struct P { x: u32 }\nfn f() -> u32 { let p = P.{ x: 1u32, y: 2u32 }; 0u32 }\n', 'is unknown or given twice'),
     ('fn f(o: (u32, u32)) -> u32 { o.2 }\n', 'has no component 2'),
     *VISIBILITY_ERRORS,
