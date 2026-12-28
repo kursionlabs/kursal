@@ -1375,6 +1375,9 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
                 path.push(@cx, parts.at(&cx, k));
                 k = k + 1usize;
             }
+            if path.is_empty(&cx) {
+                fail(Buffer!::new().write(&cx, manifest).put(": manifest entry names no function"));
+            }
             package.entry.set(@cx, Option::Some.(path));
         } else if info.contains(&cx, Str::from_static(&cx, "entry")) {
             fail(Buffer!::new().write(&cx, manifest).put(": manifest entry is only for kind \"executable\""));
@@ -3780,26 +3783,31 @@ forall 'k.
 fn resolve(@cx: Domain!['k], path: Str['k]) -> Resolver['k] {
     let ids = ref_in(@cx, 0u32);
     let resolver = Resolver::new(@cx, load(@cx, path, ids, true), ids);
-    if !resolver.packages.is_empty(&cx) {
-        let package = resolver.packages.at(&cx, 0usize);
+    // Every executable's entry, a dependency's too; its result is an exit status through core's ExitStatus.
+    var i = 0usize;
+    while i < resolver.packages.len(&cx) {
+        let package = resolver.packages.at(&cx, i);
+        i = i + 1usize;
         let unit = match package.entry.copy(&cx) {
             Some(entry) => {
-                if !entry.is_empty(&cx) {
-                    resolver.locate_manifest(@cx, package.manifest);
-                    let not_entry = Str::from_static(&cx, "an executable's entry must be a function of its own package");
-                    match resolver.lookup(@cx, ModuleId::root(@cx, package.id), entry, no_pos()) {
-                        Ok(target) => match target {
-                            Decl(d) => if !d.kind.is(&cx, "fn") || d.home.package != package.id {
-                                resolver.report(@cx, Buffer!::new().write(&cx, not_entry), no_pos());
-                            } else {
-                                package.entry_decl.set(@cx, Option::Some.(d));
-                            },
-                            _ => resolver.report(@cx, Buffer!::new().write(&cx, not_entry), no_pos()),
+                resolver.locate_manifest(@cx, package.manifest);
+                let not_entry = Str::from_static(&cx, "an executable's entry must be a function of its own package");
+                match resolver.lookup(@cx, ModuleId::root(@cx, package.id), entry, no_pos()) {
+                    Ok(target) => match target {
+                        Decl(d) => if !d.kind.is(&cx, "fn") || d.home.package != package.id {
+                            resolver.report(@cx, Buffer!::new().write(&cx, not_entry), no_pos());
+                        } else {
+                            package.entry_decl.set(@cx, Option::Some.(d));
+                            match resolver.lang(@cx, Str::from_static(&cx, "ExitStatus")) {
+                                Ok(_) => (),
+                                Err(e) => resolver.report(@cx, Buffer!::new().write(&cx, e.message), e.pos),
+                            }
                         },
-                        Err(e) => resolver.report(@cx, Buffer!::new().write(&cx, e.message), e.pos),
-                    }
-                    resolver.unlocate(@cx);
+                        _ => resolver.report(@cx, Buffer!::new().write(&cx, not_entry), no_pos()),
+                    },
+                    Err(e) => resolver.report(@cx, Buffer!::new().write(&cx, e.message), e.pos),
                 }
+                resolver.unlocate(@cx);
             },
             None => (),
         };

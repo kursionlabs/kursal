@@ -3,10 +3,11 @@ wrapped in one whose signature the backend writes C's `main` for, `fn() -> i32` 
 `fn(usize, *(*u8)) -> i32` (`cgen.Backend.entry_wrapper`).
 
 The wrapper makes the `A` from C's `argc` and `argv` through `core::process::FromArgs`, calls the
-entry, and makes the `R` the exit status through `core::process::ExitStatus`; an `i32` is the status
-itself and `()` is 0, so a program on no library needs neither trait. Both traits are lang items
-(`lang.LANG_ITEMS`); which types an entry may take and return is up to their instances, `std`'s for `Args` and
-`Error!` among them. The wrapper is ordinary KURS, checked with the program; an entry whose types no
+entry, and makes the `R` the exit status through `core::process::ExitStatus`, whatever `R` is, so an
+executable needs package core (`resolve.resolve`). Both traits are lang items (`lang.LANG_ITEMS`); which types
+an entry may take and return is up to their instances, core's for `i32` and `()`, `std`'s for `Args` and
+`Error!` among them. Every executable's entry has a wrapper, a dependency's too, though only the root
+package's is the one C's `main` enters. The wrapper is ordinary KURS, checked with the program; an entry whose types no
 instance's head matches, its premises' heads as well and its premises of built-in traits holding, is
 rejected here, by the entry's name, and any other failure is the checker's, as for any call."""
 
@@ -14,7 +15,7 @@ from typing import Mapping, Optional, Sequence
 
 from .check import SEALED
 from .lang import canonical
-from .core import Op, COPY, Block, Fun, Instance, Instr, ModuleId, Prim, Ptr, Ret, Type, UNIT, USIZE, permanent
+from .core import Op, COPY, Block, Fun, Instance, Instr, ModuleId, Prim, Ptr, Ret, Type, USIZE, permanent
 from .core import operand_of, operands_of
 from .readable import type_text
 from .sexpr import KursError
@@ -60,14 +61,18 @@ def built_in_holds(types: Types, home: Optional[ModuleId], trait: str, ty: Type)
     return types.atomic_available(trait, ty, ())
 
 
+def not_an_entry(name: str) -> str:
+    """The error for an entry of a shape no wrapper takes, one taking lent closures among them, which
+    lowering makes no function of its own."""
+    return (f"the entry {name} must be safe, not generic and without premises, and take nothing or one "
+            "argument by value")
+
+
 def entry_wrapper(fun: Fun, types: Types, instances: Mapping[str, Sequence[Instance]]) -> Fun:
     """The function C's `main` enters for the entry `fun`, given the program's types and instances."""
     if fun.params or fun.premises or fun.unsafe or fun.places or len(fun.ptypes) > 1:
-        raise KursError(f"the entry {fun.name} must be safe, not generic and without premises, and take "
-                        "nothing or one argument by value", fun.pos)
-    needed = [(FROM_ARGS, t, "takes") for t in fun.ptypes]
-    if fun.ret not in (I32, UNIT):
-        needed.append((EXIT_STATUS, fun.ret, "returns"))
+        raise KursError(not_an_entry(fun.name), fun.pos)
+    needed = [*((FROM_ARGS, t, "takes") for t in fun.ptypes), (EXIT_STATUS, fun.ret, "returns")]
     for trait, ty, verb in needed:
         if not matchable(types, fun.module, instances, trait, (ty,)):
             raise KursError(f"the entry {fun.name} {verb} {type_text(ty)}, for which no instance of {trait} "
@@ -81,13 +86,7 @@ def entry_wrapper(fun: Fun, types: Types, instances: Mapping[str, Sequence[Insta
                             tys=(fun.ptypes[0],), unsafe=True, pos=fun.pos))
         args = ("%args",)
     instrs.append(Instr(("%result",), Op.CALL, (operand_of(fun.name), *operands_of(args)), pos=fun.pos))
-    status = "%status"
-    if fun.ret == I32:
-        status = "%result"
-    elif fun.ret == UNIT:
-        instrs.append(Instr(("%status",), Op.CONST, ty=I32, lit="0", pos=fun.pos))
-    else:
-        instrs.append(Instr(("%status",), Op.TRAIT_CALL, operands_of((EXIT_STATUS, "exit_status", "%result")),
-                            tys=(fun.ret,), pos=fun.pos))
-    block = Block("entry", params, tuple(instrs), Ret(operand_of(status), fun.pos), pos=fun.pos)
+    instrs.append(Instr(("%status",), Op.TRAIT_CALL, operands_of((EXIT_STATUS, "exit_status", "%result")),
+                        tys=(fun.ret,), pos=fun.pos))
+    block = Block("entry", params, tuple(instrs), Ret(operand_of("%status"), fun.pos), pos=fun.pos)
     return Fun(fun.name + SUFFIX, (), (), I32, tuple(t for _, t in params), (block,), module=fun.module, pos=fun.pos)

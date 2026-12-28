@@ -345,13 +345,13 @@ class GraphTests(unittest.TestCase):
             resolve(root / "p")
 
     def test_entry(self):
-        root = tree({"p/kur.toml": manifest("p", entry="package::run::main"), "p/lib.kur": "",
+        root = tree({"p/kur.toml": manifest("p", ("core",), entry="package::run::main"), "p/lib.kur": "",
                      "p/run.kur": "fn main() -> i32 { 0i32 }\n"})
         self.assertEqual(resolve(root / "p").packages[0].entry_decl.name, "main")
 
     def test_an_entry_may_start_with_package(self):
         # A leading `package::` is the package itself, as in a path: `server::run::main` is in server/run.kur.
-        root = tree({"p/kur.toml": manifest("p", entry="package::server::run::main"), "p/lib.kur": "",
+        root = tree({"p/kur.toml": manifest("p", ("core",), entry="package::server::run::main"), "p/lib.kur": "",
                      "p/server.kur": "fn main() -> i32 { 7i32 }\n",
                      "p/server/run.kur": "fn main() -> i32 { 19i32 }\n"})
         entry = resolve(root / "p").packages[0].entry_decl

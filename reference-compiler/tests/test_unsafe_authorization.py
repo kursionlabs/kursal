@@ -16,7 +16,7 @@ class UnsafeAuthorizationTests(unittest.TestCase):
     def run_source(self, source, expected):
         with tempfile.TemporaryDirectory(prefix="kursal-unsafe-") as base:
             directory = Path(base)
-            write(directory, {"lib.kur": source}, core=True)  # pointer methods take core::atomic::Ordering
+            write(directory, {"lib.kur": source})
             resolver = resolve(directory)
             sigs = signatures(resolver)
             program = lower(resolver, sigs)

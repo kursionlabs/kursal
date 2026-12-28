@@ -26,7 +26,7 @@ path = "../util"
 |---|---|
 | `name` | the package's name, required: a name a path can write, as a module's is (a single package file's name is its file's), and not `core`, `alloc`, `libc` or `std` unless it is that toolchain package |
 | `kind` | `"library"` (the default) or `"executable"` |
-| `entry` | an executable's entry function, required for one and not allowed in a library: a path in the package, bare (`"main"`) or from `package` (`"package::main"`, `"package::server::main"`) |
+| `entry` | an executable's entry function, required for one and not allowed in a library: a path in the package, bare (`"main"`) or from `package` (`"package::main"`, `"package::server::main"`). Its result is the exit status through `core::process::ExitStatus`, so an executable needs `core` in its build; every executable's entry is checked, a dependency's too |
 | `source_root` | the directory of the sources, relative to the manifest; the default is `"src"` |
 | `link_flags` | an array of nonempty strings, each passed as one argument to the C compiler after the generated C and C sources, without a shell; the flags of every dependency are passed too, so a library can declare its own `-l` |
 | `c_sources` | an array of C source paths, relative to the package, compiled with the generated C into every executable that depends on the package |

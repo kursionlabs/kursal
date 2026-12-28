@@ -135,15 +135,16 @@ def generate(output: Path) -> tuple[str, str]:
     sigs = signatures(resolver)
     program = lower(resolver, sigs)
     checker = check_program(program)
-    entry = resolver.packages[0].entry_decl
-    assert entry is not None
-    c_source = emit_c(program, checker, sigs.name(entry))
+    # A library with no dependencies, so no executable entry: C's `main` calls `main` itself, which is
+    # `fn() -> i32`, as `kursal c --entry` does.
+    decls = {decl.name: decl for decl in sigs.sigs}
+    entry = sigs.name(decls["main"])
+    c_source = emit_c(program, checker, entry)
     kurs = serialized_kurs(program)
     restored = parse_program(kurs)
-    restored_c = emit_c(restored, check_program(restored), sigs.name(entry))
+    restored_c = emit_c(restored, check_program(restored), entry)
     assert restored_c == c_source, "KURS round-trip changed generated C"
-    functions = {decl.name: decl.node for decl in sigs.sigs}
-    bump, main = functions["bump"], functions["main"]
+    bump, main = decls["bump"].node, decls["main"].node
     assert isinstance(bump, S.Fn) and isinstance(main, S.Fn)
     (output / "annotations.txt").write_text(annotations(bump, main))
     (output / "program.kurs").write_text(emit_kurs(program))

@@ -39,7 +39,7 @@ from .infer import (POINTER_OPS, BuiltinCall, Capture, ClosureCall, LentClosureC
 from .sexpr import Atom, KursError, List, Position, Str
 from .sigs import OPERATORS, ConstValue, InstanceSig, OpConst, Sig, Signatures
 from .resolve import Resolver, listed
-from .entry import entry_wrapper
+from .entry import entry_wrapper, not_an_entry
 from .termination import check_mono_termination
 from .types import (apart, brand_name, checked_only, contains, equal, foreach_item, function_types, mapped_component, mapped_operand,
                     bool_cast_fits, pointer_cast_fits, Surface, Types, free_brands, subst)
@@ -2450,15 +2450,20 @@ def lower(resolver: Resolver, sigs: Signatures) -> LoweredProgram:
     """The core program for a resolved, signature-built package graph."""
     lowering = Lowering(resolver, sigs)
     program = lowering.run()
-    decl = resolver.packages[0].entry_decl if resolver.packages else None
-    if decl is not None:
-        # An entry not lowered as a function of its own (one taking lent closures) is the backend's to reject.
-        program.entry = sigs.name(decl)
-        if program.entry in program.funs:
-            assert decl.module is not None
-            with resolver.located(decl.module, decl.node.pos):
-                wrapper = entry_wrapper(program.funs[program.entry], lowering.types, program.instances)
-            program.funs[wrapper.name] = wrapper
+    # Every executable's entry has its wrapper, checked with the program; C's `main` enters the root package's.
+    for index, package in enumerate(resolver.packages):
+        decl = package.entry_decl
+        if decl is None:
+            continue
+        entry = sigs.name(decl)
+        assert decl.module is not None
+        with resolver.located(decl.module, decl.node.pos):
+            if entry not in program.funs:
+                # one taking lent closures, lowered only as specializations
+                raise LowerError(not_an_entry(entry), decl.node.pos)
+            wrapper = entry_wrapper(program.funs[entry], lowering.types, program.instances)
+        program.funs[wrapper.name] = wrapper
+        if index == 0:
             program.entry = wrapper.name
     # Specialization terminates: the one check that reads across bodies (README, "The rule of each stage").
     check_mono_termination(program, resolver.file)

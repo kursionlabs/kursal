@@ -185,8 +185,8 @@ leaves it out (`K_alloc_buffer_Buffer`).
 
 ## A worked example: Counter
 
-[`examples/counter`](examples/counter/lib.kur) is a complete package with no library dependencies. It
-starts a counter at 40, branches on its value, and lends it to `bump`, which stores 41 and returns 41.
+[`examples/counter`](examples/counter/lib.kur) is a complete package with no dependencies, a library, since
+an executable needs `core`; the runner makes C's `main` call its `main`. It starts a counter at 40, branches on its value, and lends it to `bump`, which stores 41 and returns 41.
 The result adds the updated field and the returned value, so the program exits **82**.
 
 ```bash
@@ -224,16 +224,18 @@ An executable's entry is a safe, non-generic function without premises,
 `fn main(args: A) -> R` or `fn main() -> R`. Lowering wraps it in a
 function of its own, `main#entry` (`entry.py`), which makes the `A` from
 C's `argc` and `argv` through `core::process::FromArgs`, calls the entry,
-and makes the `R` the exit status through `core::process::ExitStatus`: an
-`i32` is the status itself and `()` is 0, with no instance needed. The
-wrapper is ordinary KURS, checked with the rest of the program, and the
-compiler knows no library type by name; the instances decide what an entry
-may take and return. `std` and `core` give these:
+and makes the `R` the exit status through `core::process::ExitStatus`,
+whatever `R` is, so an executable needs `core` in its build. Every
+executable's entry is wrapped and checked, a dependency's too, though C's
+`main` enters only the root package's. The wrapper is ordinary KURS,
+checked with the rest of the program, and the compiler knows no library
+type by name; the instances decide what an entry may take and return.
+`std` and `core` give these:
 
 | Entry | Exit status |
 |---|---|
-| `fn main()` | 0 |
-| `fn main() -> i32` | the result |
+| `fn main()` | 0 (`core`) |
+| `fn main() -> i32` | the result (`core`) |
 | `fn main() -> Result[T, E]` | what `T` or `E` exits as (`core`) |
 | `fn main() -> Result[(), std::io::Error!]` | 0 for `Ok`; for `Err`, 1, once `error: DESCRIPTION (error ERRNO)` is written to stderr (`std::io`) |
 
