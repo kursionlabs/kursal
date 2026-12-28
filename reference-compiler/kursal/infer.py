@@ -8,11 +8,10 @@ Adding a waiter or unifying types calls `solve`, which scans waiting actions unt
 Each ready action is removed before it runs. Actions may unify types or add waiters; `solving` prevents
 nested solver loops, so the outer loop picks up the resulting work.
 
-Once ready work is exhausted, `run_defaults` gives still-unknown `pack` types their payload-derived
-types and resumes solving. Defaults run at function finalization, or earlier when `shape` needs a known
-type head. Integer literals have no default: their types must be determined by context or a suffix.
-`finish` drains ready work and defaults, rejects remaining waiters and undetermined numeric literals,
-then replaces solved metavariables in recorded AST types and call annotations for lowering.
+Nothing has a default: a `pack`'s type comes from where it is used, and an integer literal's from
+context or a suffix. `finish` drains ready work, rejects packs and waiters whose types nothing
+determined and undetermined numeric literals, then replaces solved metavariables in recorded AST types
+and call annotations for lowering.
 
 Results are recorded on the AST for lowering:
   expression.ty      its core type
@@ -503,7 +502,8 @@ class FnInfer:
         # the field path `projection` is typing, from a local
         self.chain: Optional[tuple[str, ...]] = None
         self.waiting: list[tuple[Callable[[], bool], Callable[[], None], Optional[Position]]] = []
-        self.defaults: list[tuple[C.Type, Callable[[], None]]] = []
+        # each `pack`'s type, which where it is used must determine, and its position
+        self.packs: list[tuple[C.Type, Optional[Position]]] = []
         self.recorded: list[S.Expr | S.Pattern | S.Case] = []
         self.literals: list[Meta] = []
         self.brand_checks: list[tuple[C.Type, set[str], Optional[Position]]] = []
@@ -547,7 +547,7 @@ class FnInfer:
     def finish(self) -> None:
         """Finish pending inference, report unresolved requirements, and normalize annotations for lowering."""
         self.solve()
-        self.run_defaults()
+        self.report_unknown_packs()
         self.report_waiting()
         self.report_undetermined_literals()
         zonked = self.check_brand_scopes()
@@ -557,6 +557,12 @@ class FnInfer:
         self.check_formations()
         self.check_foreach_captures()
         self.zonk_recorded(zonked)
+
+    def report_unknown_packs(self) -> None:
+        """A pack's type comes from where it is used: an annotation, a parameter or a return type."""
+        for ty, pos in self.packs:
+            if isinstance(prune(ty), Meta):
+                fail("the type this pack is used at is not known; annotate it", pos)
 
     def report_waiting(self) -> None:
         """A requirement still waiting has a type nothing determined."""
@@ -666,14 +672,6 @@ class FnInfer:
         finally:
             self.solving = False
 
-    def run_defaults(self) -> None:
-        """What is still unknown when nothing else can run takes its default."""
-        while self.defaults:
-            t, action = self.defaults.pop(0)
-            if isinstance(zonk(t), Meta):
-                action()
-                self.solve()
-
     def unify(self, a: C.Type, b: C.Type, pos: Optional[Position] = None) -> None:
         if not unify(a, b):
             fail(self.mismatch(zonk(a), zonk(b)), pos)
@@ -705,10 +703,9 @@ class FnInfer:
         return a
 
     def shape(self, ty: C.Type, pos: Optional[Position] = None) -> C.Type:
-        """The structure of `ty`, needed now: a type still unknown takes its defaults, else it is an error."""
+        """The structure of `ty`, needed now: a type still unknown is an error."""
         if isinstance(zonk(ty), Meta):
             self.solve()
-            self.run_defaults()
         ty = zonk(ty)
         if isinstance(ty, Meta):
             fail("the type here is not known yet; annotate it", pos)
@@ -1584,13 +1581,8 @@ class FnInfer:
             if not isinstance(want, C.Exists) or len(want.binders) != len(labels):
                 fail("pack does not match the type it is used at", expr.pos)
             self.unify(value, subst(want.body, {b: C.Skolem(l) for b, l in zip(want.binders, labels)}), expr.pos)
-
-        def default() -> None:                    # otherwise it is the payload's type with the brands abstracted
-            # Binders no source spells: a brand of the payload, even one solved later, is never captured.
-            binders = tuple(f"p{k}#" for k in range(len(labels)))
-            self.unify(result, C.Exists(binders, subst(zonk(value), {l: C.Skolem(b) for l, b in zip(labels, binders)})))
         self.later(result, known, expr.pos)
-        self.defaults.append((result, default))
+        self.packs.append((result, expr.pos))
         return result
 
     def expr_foreach(self, expr: S.Foreach) -> C.Type:

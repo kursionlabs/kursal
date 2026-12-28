@@ -59,9 +59,9 @@ first argument.
 
 **Inference** (`infer.py`) reads one body and the signatures. Unification solves an equality when it
 meets it. Field selection, method lookup and trait selection wait until a type they need has a known
-head, and `solve` runs whatever has become ready until nothing is. Then still-unknown `pack` types take
-their defaults, and solving resumes; what still waits, and an integer literal whose type is still
-unknown, is an error. The waiting is the one fixed point left in the compiler; it never leaves the
+head, and `solve` runs whatever has become ready until nothing is. Nothing has a default: a `pack`
+whose type is still unknown, what still waits, and an integer literal whose type is still unknown, is
+an error. The waiting is the one fixed point left in the compiler; it never leaves the
 body.
 
 **Lowering** (`lower.py`, `placeflow.py`, `promote.py`) reads one inferred body. Each construct

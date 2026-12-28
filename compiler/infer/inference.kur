@@ -9,11 +9,10 @@
 // Each ready action is removed before it runs. Actions may unify types or add waiters; `solving`
 // prevents nested solver loops, so the outer loop picks up the resulting work.
 //
-// Once ready work is exhausted, `run_defaults` gives still-unknown `pack` types their payload-derived
-// types and resumes solving. Defaults run at function finalization, or earlier when `shape` needs a
-// known type head. Integer literals have no default: their types must be determined by context or a
-// suffix. `finish` drains ready work and defaults, rejects remaining waiters and undetermined numeric
-// literals, then replaces solved metavariables in the recorded types and call annotations.
+// Nothing has a default: a `pack`'s type comes from where it is used, and an integer literal's from
+// context or a suffix. `finish` drains ready work, rejects packs and waiters whose types nothing
+// determined and undetermined numeric literals, then replaces solved metavariables in the recorded
+// types and call annotations.
 //
 // Results are kept in `Results`, by syntax node id, for lowering: each expression's, pattern's and
 // variant case's type, what each call calls (`Callee`), local binding ids, captures and the rest.
@@ -1246,7 +1245,7 @@ impl Infer['k] {
         };
         let level = new_level(@cx);
         let b = Body.{
-            inf, home, params: sig.params, kinds, assumptions, waiting: ArenaVec::new(@cx), defaults: ArenaVec::new(@cx), annotations: ArenaVec::new(@cx), calls_to_finish: ArenaVec::new(@cx), loops_to_finish: ArenaVec::new(@cx),
+            inf, home, params: sig.params, kinds, assumptions, waiting: ArenaVec::new(@cx), packs: ArenaVec::new(@cx), annotations: ArenaVec::new(@cx), calls_to_finish: ArenaVec::new(@cx), loops_to_finish: ArenaVec::new(@cx),
             literals: ArenaVec::new(@cx), foreaches: ArenaMap::new(@cx), open_binders: ref_in(@cx, List::empty()),
             binder_checks: ArenaVec::new(@cx), capture_checks: ArenaVec::new(@cx), instantiations: ArenaVec::new(@cx), unwritten: ArenaVec::new(@cx), solving: ref_in(@cx, false), returns: ArenaVec::one(@cx, sig.ret), loops: ArenaVec::one(@cx, 0u32),
             scopes: ref_in(@cx, List::empty().cons(@cx, level)), frames: ArenaVec::one(@cx, new_frame(@cx)), allowed: ref_in(@cx, Option::None), chain: ref_in(@cx, Option::None), arguments: ArenaSet::new(@cx),
@@ -1480,7 +1479,8 @@ exposed struct Body {
     kinds: ArenaMap[Name['k], Kind, Unkeyed, 'k],
     assumptions: ArenaVec[Premise['k], 'k],
     waiting: ArenaVec[Waiter['k], 'k],
-    defaults: ArenaVec[PackWait['k], 'k],
+    // each `pack`, whose type where it is used must determine
+    packs: ArenaVec[PackWait['k], 'k],
     annotations: ArenaVec[Annotation['k], 'k],
     calls_to_finish: ArenaVec[u32, 'k],
     loops_to_finish: ArenaVec[u32, 'k],
@@ -1549,7 +1549,7 @@ impl Body['k] {
     // Finish pending inference, report unresolved requirements, and normalize annotations for lowering.
     fn finish(self, @cx: Domain!['k]) {
         self.solve(@cx);
-        self.run_defaults(@cx);
+        self.report_unknown_packs(&cx);
         self.report_waiting(&cx);
         self.report_undetermined_literals(@cx);
         self.check_brand_scopes(@cx);
@@ -1559,6 +1559,18 @@ impl Body['k] {
         self.check_formations(@cx);
         self.check_foreach_captures(@cx);
         self.zonk_recorded(@cx);
+    }
+
+    // A pack's type comes from where it is used: an annotation, a parameter or a return type.
+    fn report_unknown_packs(self, &cx: Domain!['k]) {
+        var i = 0usize;
+        while i < self.packs.len(&cx) {
+            let p = self.packs.at(&cx, i);
+            if is_unsolved(&cx, p.result) {
+                self.fails(&cx, "the type this pack is used at is not known; annotate it", p.pos);
+            }
+            i = i + 1usize;
+        }
     }
 
     // A requirement still waiting has a type nothing determined.
@@ -1798,17 +1810,6 @@ impl Body['k] {
         self.solving.set(@cx, false);
     }
 
-    // What is still unknown when nothing else can run takes its default.
-    fn run_defaults(self, @cx: Domain!['k]) {
-        while !self.defaults.is_empty(&cx) {
-            let wait = self.defaults.remove(@cx, 0usize);
-            if is_unsolved(&cx, wait.result) {
-                self.pack_default(@cx, wait);
-                self.solve(@cx);
-            }
-        }
-    }
-
     fn act(self, @cx: Domain!['k], action: Action['k], pos: Pos) {
         match action {
             Copy(ty) => if !self.inf.copy(&cx).types.is_copy(@cx, zonk(@cx, self.table(&cx), ty), self.kinds) {
@@ -2008,11 +2009,10 @@ impl Body['k] {
         a
     }
 
-    // The structure of `ty`, needed now: a type still unknown takes its defaults, else it is an error.
+    // The structure of `ty`, needed now: a type still unknown is an error.
     fn shape(self, @cx: Domain!['k], ty: Type['k], pos: Pos) -> Type['k] {
         if is_unsolved(&cx, ty) {
             self.solve(@cx);
-            self.run_defaults(@cx);
         }
         let ty = zonk(@cx, self.table(&cx), ty);
         match ty.kind(&cx) {
@@ -3806,23 +3806,8 @@ impl Body['k] {
         let wait = PackWait.{ result, value, labels, pos: p.pos };
         // the type it is used at says which brands are hidden
         self.later(@cx, result, Action::Pack.(wait), p.pos);
-        self.defaults.push(@cx, wait);
+        self.packs.push(@cx, wait);
         result
-    }
-
-    // Otherwise a pack's type is the payload's, with the brands abstracted.
-    fn pack_default(self, @cx: Domain!['k], p: PackWait['k]) {
-        let binders: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
-        let sub: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
-        var i = 0usize;
-        while i < p.labels.len(&cx) {
-            // Binders no source spells: a brand of the payload, even one solved later, is never captured.
-            let binder = Buffer!::new().writef_with(&cx, f"p{i}#").save(@cx);
-            binders.push(@cx, self.table(&cx).intern(@cx, binder));
-            sub.insert(@cx, p.labels.at(&cx, i), self.table(&cx).skolem(@cx, self.table(&cx).intern(@cx, binder)));
-            i = i + 1usize;
-        }
-        self.unify_at(@cx, p.result, self.table(&cx).existential(@cx, binders, subst(@cx, self.table(&cx), zonk(@cx, self.table(&cx), p.value), sub, self.inf.copy(&cx).counter)), no_pos());
     }
 
     fn expr_foreach(self, @cx: Domain!['k], f: S::Foreach['k]) -> Type['k] {

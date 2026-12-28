@@ -117,18 +117,21 @@ REJECTED = (
      "atomic load works on a pointer to an integer, a bool or a pointer"),
     ("fn g(p: *bool) -> bool { unsafe p.fetch_add(true, core::atomic::Ordering::SeqCst) }\n",
      "atomic fetch_add works on a pointer to an integer"),
-    # A pack's own binders name no brand the payload can mention: the first opening makes the package's
-    # type, and `slot`'s type, learned after it, names the caller's 'p0, not the packed 'q.
+    # A pack's own binders name no brand the payload can mention: the package's type gives `slot`'s, which
+    # names the caller's 'p0, not the packed 'q.
     (BRANDS + "forall 'p0, 'q. fn f(a: core::cap::Brand['p0], b: core::cap::Brand['q]) -> u32 {\n"
-     "    var slot = Opt::None; let pk = pack 'q. (b, slot); let exists 'r. (x, s) = pk;\n"
+     "    var slot = Opt::None;\n"
+     "    let pk: exists 'h. (core::cap::Brand['h], Opt[core::cap::Brand['p0]]) = pack 'q. (b, slot);\n"
+     "    let exists 'r. (x, s) = pk;\n"
      "    slot = Opt::Some.(a); let exists 't. (x2, s2) = pk;\n"
      "    match s2 { Opt::Some(y) => same(x2, y), Opt::None => 0u32 } }\n",
      "brand mismatch: Brand['p0] and Brand['t]"),
     # Unifying two packages solves no outside variable to a brand they bind: `second`'s 'a is neither
     # package's brand, whatever the binders are called.
     (BRANDS + "forall 'p0, 'z. fn f(w: core::cap::Brand['p0], wz: core::cap::Brand['z]) -> u32 {\n"
-     "    let pk = pack 'z. (wz, wz); let exists 'r. (u, v) = pk; let y = second(pk); same(y, w) }\n",
-     r"type mismatch: exists 'p0\. \(Brand['p0], Brand['p0]\) and exists 'b\."),
+     "    let pk: exists 'h. (core::cap::Brand['h], core::cap::Brand['h]) = pack 'z. (wz, wz);\n"
+     "    let exists 'r. (u, v) = pk; let y = second(pk); same(y, w) }\n",
+     r"type mismatch: exists 'h\. \(Brand['h], Brand['h]\) and exists 'b\."),
     # The same where the package's binder is spelled as the function's brand: `twin`'s 'b is not `f`'s.
     (BRANDS + "forall 'z. fn twin(wz: core::cap::Brand['z]) -> exists 'b. (core::cap::Brand['b], core::cap::Brand['b]) {\n"
      "    pack 'z. (wz, wz) }\n"
@@ -163,13 +166,17 @@ ACCEPTED = (
     "fn g(p: *u32) -> u32 { unsafe p.fetch_add(1u32, core::atomic::Ordering::SeqCst) }\n",
     # A brand the payload mentions but the pack does not hide stays itself, even spelled 'p0.
     BRANDS + "forall 'p0, 'q. fn f(a: core::cap::Brand['p0], b: core::cap::Brand['q]) -> u32 {\n"
-    "    let pk = pack 'q. (a, b); let exists 'r. (x, y) = pk; same(x, a) + same(y, y) }\n",
+    "    let pk: exists 'h. (core::cap::Brand['p0], core::cap::Brand['h]) = pack 'q. (a, b);\n"
+    "    let exists 'r. (x, y) = pk; same(x, a) + same(y, y) }\n",
     BRANDS + "forall 'p0, 'q. fn f(a: core::cap::Brand['p0], b: core::cap::Brand['q]) -> u32 {\n"
-    "    var slot = Opt::None; let pk = pack 'q. (b, slot); let exists 'r. (x, s) = pk;\n"
+    "    var slot = Opt::None;\n"
+    "    let pk: exists 'h. (core::cap::Brand['h], Opt[core::cap::Brand['p0]]) = pack 'q. (b, slot);\n"
+    "    let exists 'r. (x, s) = pk;\n"
     "    slot = Opt::Some.(a); let exists 't. (x2, s2) = pk;\n"
     "    match s2 { Opt::Some(y) => same(y, a), Opt::None => 0u32 } }\n",
     BRANDS + "forall 'p0, 'z. fn f(w: core::cap::Brand['p0], wz: core::cap::Brand['z]) -> u32 {\n"
-    "    let pk = pack 'z. (wz, w); let exists 'r. (u, v) = pk; let y = second(pk); same(y, w) }\n",
+    "    let pk: exists 'b. (core::cap::Brand['b], core::cap::Brand['p0]) = pack 'z. (wz, w);\n"
+    "    let exists 'r. (u, v) = pk; let y = second(pk); same(y, w) }\n",
     BRANDS + "forall 'p0. fn f(w: core::cap::Brand['p0]) -> u32 {\n"
     "    let pk: exists 'q. (core::cap::Brand['q], core::cap::Brand['q]) = pack 'p0. (w, w);\n"
     "    let exists 'r. (x, y) = pk; same(x, y) }\n",
