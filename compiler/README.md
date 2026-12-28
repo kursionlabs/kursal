@@ -994,6 +994,13 @@ These are the places where Kursal differs from what one might expect.
   and `AtomicInteger` are always in scope. What else the compiler provides, `core` exports from the module it belongs to, and
   code imports it like any other name (see the reference compiler's README, "Builtins"):
   `use std::ptr::NonNull;`, `use std::mem::sizeof;`, `use std::cap::Brand;`.
+- **The root module is a module like the others.** A name in a module is a local or type parameter,
+  then the module's own declaration, import or child module, then a dependency, then what a glob
+  brings in. A root declaration is in scope only in the root; elsewhere it is `package::g` or
+  imported, and the root's child modules are `package::m`. Another package sees a root declaration
+  only when the root exports it (`export g;`), so a package's interface is the root's export list,
+  and only the root exports its own declarations (`g is declared here; a module's declarations go
+  with it, and only the package root exports its own`).
 - **Declarations.** A function, an impl's method and an instance's method each have a body (`a
   function needs a body; only a trait method or an extern is a signature`). A trait method is a
   signature ending in `;`, and every instance gives it a body: there are no default methods (`a

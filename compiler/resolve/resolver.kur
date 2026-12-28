@@ -2416,6 +2416,10 @@ exposed(package) impl Resolver['k] {
         if first.is(&cx, "builtin") {
             return self.builtin(@cx, home, path);
         }
+        let child = match self.children.get(&cx, home) {
+            Some(c) => c.get(&cx, first),
+            None => Option::None,
+        };
         var target = if first.is(&cx, "package") {
             Target::Module.(ModuleId::root(@cx, home.package))
         } else if is_prelude(&cx, first) {
@@ -2436,8 +2440,10 @@ exposed(package) impl Resolver['k] {
                     return Result::Err.(Problem.{ message: concat(@cx, e.message, misspelled), pos: e.pos, ambiguous: e.ambiguous });
                 },
             }
+        } else if child.is_some() {
+            Target::Module.(child.unwrap())
         } else {
-            match self.root_member(@cx, home, first) {
+            match self.dependency(@cx, home, first) {
                 Some(t) => t,
                 None => match self.glob(@cx, home, first) {
                     Ok(found) => match found {
@@ -2583,23 +2589,13 @@ exposed(package) impl Resolver['k] {
         Result::Ok.(Target::Decl.(own.at(&cx, 0usize)))
     }
 
-    fn root_member(self, @cx: Domain!['k], home: ModuleId['k], name: Str['k]) -> Option[Target['k]] {
+    // The root of the dependency `name` of `home`'s package, in scope in each of its modules.
+    fn dependency(self, @cx: Domain!['k], home: ModuleId['k], name: Str['k]) -> Option[Target['k]] {
         let package = self.packages.at(&cx, home.package);
-        let root = ModuleId::root(@cx, home.package);
         if package.deps.contains(&cx, name) {
             return Option::Some.(Target::Module.(ModuleId::root(@cx, package.deps.at(&cx, name))));
         }
-        let children = self.children.at(&cx, root);
-        if children.contains(&cx, name) {
-            return Option::Some.(Target::Module.(children.at(&cx, name)));
-        }
-        match self.scopes.get(&cx, root) {
-            Some(scope) => match scope.decls.get(&cx, name) {
-                Some(d) => Option::Some.(Target::Decl.(d)),
-                None => Option::None,
-            },
-            None => Option::None,
-        }
+        Option::None
     }
 
     // `name` through the module's glob imports, in order. Globs that lead back to a search already
@@ -2668,9 +2664,12 @@ exposed(package) impl Resolver['k] {
     // children and imports; across packages only exports. With `hint`, as `resolve_path`.
     fn member(self, @cx: Domain!['k], caller: ModuleId['k], home: ModuleId['k], name: Str['k], hint: bool) -> Result[Target['k], Problem['k]] {
         let scope = self.scopes.get(&cx, home);
+        // Across packages, a root's own declaration is seen only when the root exports it.
         let unit = match scope {
             Some(s) => match s.decls.get(&cx, name) {
-                Some(d) => return Result::Ok.(Target::Decl.(d)),
+                Some(d) => if caller.package == home.package || !home.path.is_empty(&cx) || s.exports.contains(&cx, name) {
+                    return Result::Ok.(Target::Decl.(d));
+                },
                 None => (),
             },
             None => (),
@@ -2964,6 +2963,10 @@ impl Names['k] {
                 },
                 Err(e) => self.r.report(@cx, Buffer!::new().write(&cx, e.message), if e.pos.line != 0u32 { e.pos } else { tree.pos }),
             }
+        } else if exported && path.len(&cx) == 1usize && path.at(&cx, 0usize).eq(&cx, name) && !home.path.is_empty(&cx)
+                && self.r.scopes.at(&cx, home).decls.contains(&cx, name) {
+            self.r.report(@cx, Buffer!::new().write(&cx, name)
+                .put(" is declared here; a module's declarations go with it, and only the package root exports its own"), tree.pos);
         } else if exported && path.len(&cx) == 1usize && path.at(&cx, 0usize).eq(&cx, name) {
             match self.r.solve(@cx, lookup_key(&cx, "export", home, path)) {
                 Ok(t) => (),

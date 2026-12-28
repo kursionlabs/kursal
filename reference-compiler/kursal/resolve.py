@@ -905,8 +905,10 @@ class Resolver:
                 if not misspelled:
                     raise
                 raise ResolveError(error.message + misspelled, error.pos) from None
+        elif first in self.children.get(module, {}):
+            target = self.children[module][first]
         else:
-            target = self.root_member(module, first) or self.glob(module, first)
+            target = self.dependency(module, first) or self.glob(module, first)
             if target is None:
                 fail(f"unknown name {'::'.join(path)}{self.unknown_hint(module, first, importing) if hint else ''}")
         for k, name in enumerate(rest):
@@ -954,14 +956,10 @@ class Resolver:
             fail(f"{'unknown' if not own else 'ambiguous'} associated name {shown}", pos)
         return own[0]
 
-    def root_member(self, module: ModuleId, name: str) -> Optional[Decl | ModuleId]:
+    def dependency(self, module: ModuleId, name: str) -> Optional[ModuleId]:
+        """The root of the dependency `name` of `module`'s package, in scope in each of its modules."""
         package = self.packages[module.package]
-        root = ModuleId(module.package)
-        if name in package.deps:
-            return ModuleId(package.deps[name])
-        if name in self.children[root]:
-            return self.children[root][name]
-        return self.scopes[root].decls.get(name) if root in self.scopes else None
+        return ModuleId(package.deps[name]) if name in package.deps else None
 
     def glob(self, module: ModuleId, name: str) -> Optional[Target]:
         """`name` through the module's glob imports, in order. Globs that lead back to a search already
@@ -1007,11 +1005,12 @@ class Resolver:
         return None if found is None else found[0]
 
     def member(self, caller: ModuleId, module: ModuleId, name: str, hint: bool = True) -> Target:
-        """`module::name`, seen from `caller`: its own declarations; within one
-        package also its children and imports; across packages only exports. With `hint`, as
-        `resolve_path`."""
+        """`module::name`, seen from `caller`: its own declarations, but across packages those of a root
+        only when it exports them; within one package also its children and imports; across packages
+        only exports. With `hint`, as `resolve_path`."""
         scope = self.scopes.get(module)
-        if scope and name in scope.decls:
+        if scope and name in scope.decls and (caller.package == module.package or module.path
+                                              or name in scope.exports):
             return scope.decls[name]
         if caller.package == module.package:
             if name in self.children.get(module, {}):
@@ -1257,6 +1256,9 @@ class Names:
                 if not isinstance(self.r.resolve_path(self.module, path), ModuleId):
                     fail(f"{'::'.join(path)} is not a module")
             elif export and path == (name,):
+                if self.module.path and name in self.r.scopes[self.module].decls:
+                    fail(f"{name} is declared here; a module's declarations go with it, and only the package "
+                         "root exports its own")
                 self.r.solve(("export", self.module, name))
             elif self.r.scopes[self.module].import_pos.get(name) == start:
                 target = self.r.solve(("import", self.module, name))

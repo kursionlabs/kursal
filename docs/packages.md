@@ -9,6 +9,14 @@ module name, which a path can write: a name that is neither a keyword nor one th
 child modules, and the root module's none of the package's dependencies. A single `.kur` file also builds on its own, as
 a package that depends on the standard library `std`.
 
+The root module is a module like the others. In a module, a name other than `package` and those always in
+scope is one of these, looked for in this order: a local or a type parameter, innermost first; the module's own declarations, imports and child
+modules; the package's dependencies; and what the module's globs bring in. Another module's
+declarations, the root's included, are named by path (`package::config::load`) or imported
+(`use package::load;`). A module's own declaration or import may take a dependency's name outside the
+root, and then means its own; any other clash is an error where the names are declared, and two globs
+that bring in different things under one name are an error where the name is used.
+
 ```toml
 [package]
 name = "app"
@@ -55,9 +63,10 @@ of `$KURSAL_PATH`, or in two `roots`, is an error (`.../kur.toml: package util i
 ...; give its path`), as are a name found nowhere and a package whose name is not the one it was
 found by.
 
-Another package sees what the root module exports: modules (`export io;`), whose every
-declaration it can then name, and the names a module re-exports (`export sort_impl::{sort_stable_at,
-sort_unstable_at};`). A module that is not exported is private to its package: its functions,
+Another package sees what the root module exports: its own declarations (`export load;`), modules
+(`export io;`), whose every declaration it can then name, and the names a module re-exports
+(`export sort_impl::{sort_stable_at, sort_unstable_at};`). A declaration of the root that the root does
+not export is private to the package, and only the root lists its own declarations in exports. A module that is not exported is private to its package: its functions,
 constants and types are named only inside the package (`unknown or private member sys of std`). That
 is how a library keeps a helper named by a path out of its API: in a module it does not export,
 which may be a small one its modules share (`std::sys`), or the one a public module re-exports its

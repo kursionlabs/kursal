@@ -30,7 +30,7 @@ def chained(source: str) -> dict[str, str]:
     """`a` depends on `b`, which re-exports the blanket impl's trait from `c`."""
     return {"a/kur.toml": manifest("a", ("b",)), "a/lib.kur": source,
             "b/kur.toml": manifest("b", ("c",)), "b/lib.kur": "use c::Next;\nexport Next;\n",
-            "c/kur.toml": manifest("c"), "c/lib.kur": NEXT}
+            "c/kur.toml": manifest("c"), "c/lib.kur": NEXT + "export Next;\n"}
 
 
 # `b` declares the trait and calls a method that only `c`, which depends on `b`, declares.

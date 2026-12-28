@@ -426,9 +426,9 @@ class NameTests(unittest.TestCase):
         """Two packages may depend on each other, and a package on itself: each package is loaded once
         and keeps its own namespace, and a module it keeps private stays private to the other."""
         files = {"a/kur.toml": manifest("a", ["b", "a"]), "b/kur.toml": manifest("b", ["a"]),
-                 "a/lib.kur": "struct T { n: u32 }\nfn one() -> u32 { 1 }\nfn f() -> u32 { b::g() + a::one() }\n",
+                 "a/lib.kur": "struct T { n: u32 }\nfn one() -> u32 { 1 }\nfn f() -> u32 { b::g() + a::one() }\nexport T;\nexport one;\n",
                  "a/hidden.kur": "fn secret() -> u32 { 0 }\n",
-                 "b/lib.kur": "use a::T;\nfn g() -> u32 { a::one() }\nfn h(t: T) -> T { t }\n"}
+                 "b/lib.kur": "use a::T;\nfn g() -> u32 { a::one() }\nfn h(t: T) -> T { t }\nexport g;\n"}
         r = resolve(tree(files) / "a")
         self.assertEqual([(p.name, p.deps) for p in r.packages], [("a", {"b": 1, "a": 0}), ("b", {"a": 0})])
         self.assertEqual(body_of(r, "f").tail.left.callee.ref[1].module, ModuleId(1))
