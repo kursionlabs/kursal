@@ -1,10 +1,9 @@
 """Lowering: inferred surface to KURS.
 
 Ordinary local variables start in places, with loads/stores and explicit CFG
-contracts computed in one forward pass (`placeflow.py`). A final frontend pass promotes roots
-whose contents mention nongeneric brands to SSA block arguments, decomposing
-projected products and generating generic value adapters for lending. Only
-function-generic brands may remain in core local declarations.
+contracts computed in one forward pass (`placeflow.py`). A local may hold a value of a
+brand a block opens: the blocks that access it take that brand, and an edge leaving
+the brand's blocks leaves the local empty.
 
 Lowering.run first infers every function body in the resolved, signature-built
 graph. FnLower consumes those annotated bodies after FnInfer.finish: local uses
@@ -30,7 +29,6 @@ from . import syntax as S
 from .check import Checker
 from .formation import Formation
 from .placeflow import PlaceFlow, place_name
-from .promote import promote_locals
 from .lang import OPTION_VARIANTS, RESULT_VARIANTS
 from .literals import valid_literal
 from .core import overlap
@@ -267,7 +265,6 @@ class Lowering:
         self.types = Types(self.program)
         self.datas: dict[bytes, str] = {}
         self.closures = count()
-        self.value_types: dict[int, dict[str, C.Type]] = {}
         # Each function's blocks where paths meet: label -> where in the source, for place-flow messages.
         self.sites: dict[int, dict[str, str]] = {}
         self.callees: dict[int, dict[str, frozenset[int]]] = {}
@@ -476,18 +473,10 @@ class Lowering:
                         self.plan(flow, formation, method, lowered)
 
     def plan(self, flow: PlaceFlow, formation: Formation, fun: C.Fun, instance: Optional[C.Instance]) -> None:
-        """Plans `fun`'s place contracts, promotes its branded roots, sets its package binders apart and
-        forms it. An instance method's outer parameters and premises are its `instance`'s."""
+        """Plans `fun`'s place contracts, sets its package binders apart and forms it. An instance method's outer parameters and premises are its `instance`'s."""
         program = self.program
         flow.plan(fun, instance, diagnose=True, sites=self.sites.pop(id(fun), {}), callees=self.callees.pop(id(fun), {}))
         try:
-            helpers = promote_locals(fun, self.types, (instance.params if instance else ()) + fun.params,
-                                     (instance.premises if instance else ()) + fun.premises,
-                                     self.value_types.pop(id(fun), {}))
-            for helper in helpers:
-                program.funs[helper.name] = helper
-                set_apart(helper, ())
-                formation.function(helper)
             set_apart(fun, instance.params if instance else ())
             formation.function(fun, instance.params if instance else (),
                                instance.premises if instance else ())
@@ -1032,9 +1021,6 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                     sig.unsafe, self.module, self.node.pos, sig.shared, inline,
                     # a method's, its specializations' too, which keep its Decl; a closure's Sig has none
                     sig.decl.exposure if sig.decl is not None else None)
-        brands = {p.name for p in sig.params if p.kind == C.BRAND}
-        if any(not free_brands(t) <= brands for _, t in self.locals):
-            self.lowering.value_types[id(fun)] = dict(self.vty)
         self.lowering.sites[id(fun)] = self.sites
         self.lowering.callees[id(fun)] = self.callees
         return fun

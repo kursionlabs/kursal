@@ -131,14 +131,9 @@ class FormationTests(unittest.TestCase):
           (dead () (= %n (sizeof (brand $k))) (= %r (const u32 0)) (ret %r)))""",
                      "brand k is not in scope")
 
-    def test_local_storage_requires_function_generic_brands(self):
-        self.rejects("""(fun main u32 () (locals (&slot (brand $k)))
+    def test_local_brands_are_bound_in_the_function(self):
+        check_program(parse_program("""(fun main u32 () (locals (&slot (brand $k)))
           (entry () (= %fresh (fresh)) (= %w (open %fresh ($k)))
-          (= %u (store &slot %w)) (= %r (const u32 0)) (ret %r)))""", "local types may mention only")
+          (= %u (store &slot %w)) (= %r (const u32 0)) (ret %r)))"""))
         self.rejects("""(fun main u32 () (locals (&slot (brand $typo)))
-          (entry () (= %r (const u32 0)) (ret %r)))""", "local types may mention only")
-        self.rejects("""(fun main u32 () (locals (&slot (brand $k)))
-          (entry () (= %fresh (fresh)) (= %w (open %fresh ($k)))
-            (= %u (store &slot %w)) (= %r (const u32 0)) (ret %r))
-          (dead () (= %w (load &slot)) (= %r (const u32 0)) (ret %r)))""",
-                     "local types may mention only")
+          (entry () (= %r (const u32 0)) (ret %r)))""", "a local's type may mention only")

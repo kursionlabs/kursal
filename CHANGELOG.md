@@ -28,6 +28,11 @@ Changes since 0.1.0; a breaking one says what to change.
   import or glob the module declaring the impl. Add `use std::fmt::writers;` (or `use core::fmt;`)
   where `put`, `write` or `writef` is called, `use std::iter;` for the iterator adapters, `use
   std::collections::vec;` for `collect_vec` and `use std::buffer;` for `collect_bytes`.
+- A local may hold a value of a brand opened in the function body wherever the brand is in scope,
+  lent, matched in place or read for its variant tag included. Lowering no longer reports
+  `frontend limitation: locally branded value ... requires structural SSA lowering`. In KURS a local's
+  type may mention a brand a block binds; the checker requires the brand in scope where the local is
+  accessed, and an edge either keeps it as itself or leaves the local empty.
 - Closures are opaque: a closure is called, passed or constrained, and no longer destructured or
   read by field (`g.env`). A struct with `env` and `code` fields is no longer callable. A closure's
   environment is its captures in the order they first occur in its body.
