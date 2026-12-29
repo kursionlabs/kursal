@@ -800,7 +800,7 @@ class QualifierTests(unittest.TestCase):
         # `twice` is handed a closure whose code is `add`, and `many` hands it on around a loop: each
         # gets a copy (`_known`) whose entry makes the closure again from `add`, so the C compiler
         # sees its calls of the closure call `add` before it decides what to import across files.
-        closure = "(struct (env u32) (code (fn (u32 u32) u32)))"
+        closure = "(closure u32 (fn (u32 u32) u32))"
         c = c_of(f"""
 (fun add u32 (u32 u32)
   (entry ((%e u32) (%x u32))

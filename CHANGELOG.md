@@ -28,6 +28,9 @@ Changes since 0.1.0; a breaking one says what to change.
   import or glob the module declaring the impl. Add `use std::fmt::writers;` (or `use core::fmt;`)
   where `put`, `write` or `writef` is called, `use std::iter;` for the iterator adapters, `use
   std::collections::vec;` for `collect_vec` and `use std::buffer;` for `collect_bytes`.
+- Closures are opaque: a closure is called, passed or constrained, and no longer destructured or
+  read by field (`g.env`). A struct with `env` and `code` fields is no longer callable. A closure's
+  environment is its captures in the order they first occur in its body.
 
 **Library**
 

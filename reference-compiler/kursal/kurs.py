@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import NoReturn, TypeGuard, Optional
 from .sexpr import Atom, Form, KursError, List, Position, Str, read
-from .core import (Op, AtomicOp, op_of, ANY, BRAND, COPY, LITERAL_BITS, PRIMS, Array, Arm, Block, Brand, Obligation, Ownership, Const, Data,
+from .core import (Op, AtomicOp, op_of, ANY, BRAND, COPY, LITERAL_BITS, PRIMS, Array, Arm, Block, Brand, Closure, Obligation, Ownership, Const, Data,
                    Edge, Enum, Exists, Exposure, Extern, Fn, Foreach, Fun, Instance,
                    Instr, Jmp, Jnz, Method, ModuleId, Named, Never, Param, Premise,
                    NonNull, Prim, Program, Ptr, Ret, Skolem, Struct, Switch, Trait, Tuple,
@@ -72,6 +72,13 @@ def parse_type(form: Form) -> Type:
         return Struct(tuple((str(f[0]), parse_type(f[1])) for f in map(_list, rest)))
     if head == "enum":
         return Enum(tuple((str(f[0]), parse_type(f[1])) for f in map(_list, rest)))
+    if head == "closure":
+        if len(rest) != 2:
+            _fail("closure requires an environment and code", form)
+        code = parse_type(rest[1])
+        if not isinstance(code, Fn) or not code.params:
+            _fail("a closure's code is a function type taking the environment first", form)
+        return Closure(parse_type(rest[0]), code)
     if head == "tuple":
         return Tuple(tuple(parse_type(f) for f in rest))
     if head == "array":
@@ -452,6 +459,8 @@ def write_type(ty: Type) -> str:
             return _form([write_atom(name), *map(write_type, args)])
         case Struct(fields=fields):
             return _form(["struct", *_bindings(fields)])
+        case Closure(env=env, code=code):
+            return _form(["closure", write_type(env), write_type(code)])
         case Enum(variants=variants):
             return _form(["enum", *_bindings(variants)])
         case Tuple(elems=elems):

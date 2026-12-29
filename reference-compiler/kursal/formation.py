@@ -168,6 +168,11 @@ class Formation:
                     self.fail("function place index out of range")
                 for t in (*params, ret):
                     self.fits(t, C.ANY, env)
+            case C.Closure(env=environment, code=code):
+                if not code.params:
+                    self.fail("a closure's code takes its environment first")
+                self.fits(environment, C.ANY, env)
+                self.fits(code, C.ANY, env)
             case C.Prim(name=name):
                 if name not in C.PRIMS:
                     self.fail(f"unknown primitive {name}")

@@ -81,6 +81,8 @@ VISIBILITY_ERRORS = (
 CONTEXT = "use std::arena::Domain!;\nuse std::buffer::Buffer!;\nuse std::fmt::Write; use std::fmt::writers;\nuse std::str::Str;\n"
 
 INFERENCES = (
+    # A closure's environment is the tuple of its captures in the order they first occur in its body.
+    'fn ap(f: closure[(u8, u32)](u32) -> u32) -> u32 { f(1u32) }\nfn g() -> u32 { let a = 1u8; let b = 2u32; ap(|x| (a as u32) + b + x) }\n',
     # A blanket impl's methods are found where its module is imported, under any name, or globbed.
     'use std::fmt::Write;\nuse std::fmt::writers;\nuse std::buffer::Buffer!;\nfn f() -> Buffer! { Buffer!::new().put("x") }\n',
     'use std::fmt::writers::*;\nuse std::buffer::Buffer!;\nfn f() -> Buffer! { Buffer!::new().put("x") }\n',
@@ -507,7 +509,16 @@ INFER_ERRORS = (
      "fn f() -> u32 { var a = C.{ n: 0u32 }; a.tick() }\n", "3:40: tick takes its receiver by @"),
     ("exposed struct C { n: u32 }\nimpl C { fn get(self) -> u32 { self.n } }\n"
      "fn f() -> u32 { var a = C.{ n: 0u32 }; a.@get() }\n", "get takes its receiver by value"),
-    ('exposed struct K { env: (), code: u32 }\nfn f(k: K) -> u32 { k(1u32) }\n', 'must have a function type'),
+    # No struct is a closure, whatever its fields; a closure is called, passed or constrained, never taken apart.
+    ('exposed struct K { env: (), code: u32 }\nfn f(k: K) -> u32 { k(1u32) }\n', 'K is not callable'),
+    ('exposed struct K { env: u32, code: fn(u32, u32) -> u32 }\nfn f(k: K) -> u32 { k(1u32) }\n', '2:21: K is not callable'),
+    ('forall E. fn f(g: closure[E](u32) -> u32) -> u32 { let e = g.env; 0u32 }\n', '1:60: closure[E](u32) -> u32 has no component env'),
+    ('forall E. fn f(g: closure[E](u32) -> u32) -> u32 { let { env, code } = g; 0u32 }\n',
+     '1:52: a struct pattern needs a struct, not closure[E](u32) -> u32'),
+    # A closure's environment is the tuple of its captures in the order they first occur in its body.
+    ('fn ap(f: closure[(u8, u32)](u32) -> u32) -> u32 { f(1u32) }\n'
+     'fn g() -> u32 { let a = 1u8; let b = 2u32; ap(|x| b + (a as u32) + x) }\n',
+     'type mismatch: closure[(u32, u8)](_) -> u32 and closure[(u8, u32)](u32) -> u32'),
     ('fn g(x: u32) -> u32 { x }\nfn f() -> u32 { g(1u32, 2u32) }\n', 'expected 1 argument, got 2'),
     ('trait Show { fn show(x: Self) -> u32; }\nforall T. fn f(x: T) -> u32 { T::show(x) }\n', 'needs exactly one bound'),
     ('fn f() -> u32 { core::ptr::NonNull(); 0u32 }\n', 'unknown builtin NonNull'),
@@ -604,9 +615,9 @@ INFER_ERRORS = (
     ('forall T. fn bad(x: T) -> () { let { field } = x; () } fn main() -> i32 { 7i32 }', 'a struct pattern'),
     ('forall T. fn bad(x: T) -> T { -x } fn main() -> i32 { 7i32 }', 'operator - is'),
     ('forall T. fn bad(x: T) -> T { !x } fn main() -> i32 { 7i32 }', 'operator ! is'),
-    ('exposed struct Callable { env: u32, code: fn() -> u32 }\nfn code() -> u32 { 4u32 }\n                    fn main() -> i32 {\n                        let code_value = code;\n                        let f = Callable.{ env: 4u32, code: code_value };\n                        (f() as i32)\n                    }', 'a closure code'),
-    ('exposed struct Callable { code: fn(u32) -> u32 }\n                    fn code(env: u32) -> u32 { env }\n                    fn main() -> i32 {\n                        let f = Callable.{ code: code };\n                        (f() as i32)\n                    }', 'a closure must'),
-    ('exposed struct Callable { env: bool, code: fn(u32) -> u32 }\n                    fn code(env: u32) -> u32 { env }\n                    fn main() -> i32 {\n                        let f = Callable.{ env: true, code: code };\n                        (f() as i32)\n                    }', 'type mismatch: bool'),
+    ('exposed struct Callable { env: u32, code: fn() -> u32 }\nfn code() -> u32 { 4u32 }\n                    fn main() -> i32 {\n                        let code_value = code;\n                        let f = Callable.{ env: 4u32, code: code_value };\n                        (f() as i32)\n                    }', 'Callable is not callable'),
+    ('exposed struct Callable { code: fn(u32) -> u32 }\n                    fn code(env: u32) -> u32 { env }\n                    fn main() -> i32 {\n                        let f = Callable.{ code: code };\n                        (f() as i32)\n                    }', 'Callable is not callable'),
+    ('exposed struct Callable { env: bool, code: fn(u32) -> u32 }\n                    fn code(env: u32) -> u32 { env }\n                    fn main() -> i32 {\n                        let f = Callable.{ env: true, code: code };\n                        (f() as i32)\n                    }', 'Callable is not callable'),
     ('fn main() -> i32 { const T: u32 = 5u8; 0i32 }', '1:35: const T has type u8, but its declared type is u32'),
     ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { let x = E[u32, u32]::Empty[bool]; 7i32 }', 'type arguments belong'),
     ('forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 { let x = S[u32, u32, bool].{ first: 3u32, second: 4u32 }; 7i32 }', 'type arguments, got'),

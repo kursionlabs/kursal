@@ -86,8 +86,8 @@ class TypeTests(unittest.TestCase):
         closure = fn(r, "f").body.tail.args[0]
         self.assertEqual(tuple(c.name for c in closure.captures), ("bias",))
         self.assertEqual(closure.captures[0].binder_id, fn(r, "f").body.stmts[0].pattern.binder)
-        self.assertEqual(dict(closure.ty.fields)["env"], C.Tuple((U32,)))
-        self.assertEqual(closure.ty.fields[1][1].params, (C.Tuple((U32,)), U32))
+        self.assertEqual(closure.ty.env, C.Tuple((U32,)))
+        self.assertEqual(closure.ty.code.params, (C.Tuple((U32,)), U32))
 
     def test_nested_instance_premises_solve_outputs_and_reject_missing_instances(self):
         wrapper = """

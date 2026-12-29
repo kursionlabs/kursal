@@ -1443,7 +1443,14 @@ These are the places where Kursal differs from what one might expect.
   of a domain reads through the domain's context: `Buffer!::new().writef_with(&cx, f"{line}:{col}:
   {message}")` with `message: Str['k]` and `cx: Domain!['k]`. A `{x}` does not lend `cx` itself, since
   the call lends it already: a value read through it is bound before (`let name = last_name(&cx, p);`).
-- **Closures** `|x| x + 1u32` have types `closure(u32) -> u32` as parameters. A closure that
+- **Closures** `|x| x + 1u32` have types `closure(u32) -> u32` as parameters. A closure is opaque: it
+  is called, passed, or constrained by its type (`closure[E]`, premises on `E`), never destructured
+  or projected (`g.env` is an error), and no struct is a closure, whatever its fields. Its
+  environment, `E` in `closure[E](..) -> R`, is the tuple of what it captures in the order each
+  capture first occurs in its body: `|x| b + (a as u32) + x` has environment `(u32, u8)` when `a: u8`
+  and `b: u32`. In KURS a closure type is `(closure E (fn (E ..) R))`, made and opened by `construct`
+  and `destruct` of its two members, the environment and the code; it is laid out as a struct of
+  the two. A closure that
   captures is written where it is passed, as a call argument: it is never bound, stored or returned
   (`let f = |x| x + n;` is an error), while one that captures nothing is a value like any other. A
   closure passed by value captures the locals of its function it mentions, a linear one by moving it

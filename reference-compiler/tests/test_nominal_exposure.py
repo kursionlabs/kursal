@@ -99,8 +99,9 @@ class NominalExposureTests(unittest.TestCase):
             self.run_source('fn main() -> i32 { package::owner::client::run() }', DECLS,
                             {'owner/client.kur': 'fn run() -> i32 { package::owner::make_s().n as i32 }'})
 
-    def test_opaque_closure_code_cannot_be_eliminated(self):
-        with self.assertRaisesRegex(InferError, 'not exposed'):
+    def test_a_struct_holding_code_is_not_callable(self):
+        # No struct is a closure, so a struct of an environment and code is not called, exposed or not.
+        with self.assertRaisesRegex(InferError, 'Callable is not callable'):
             self.run_source('fn main() -> i32 { package::owner::callable()() }', DECLS + '''
                 struct Callable { env: i32, code: fn(i32) -> i32 }
                 fn code(x: i32) -> i32 { x }

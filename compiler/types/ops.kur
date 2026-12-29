@@ -14,7 +14,7 @@ use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::fmt::writers;
-use package::kurs::core::{Exposure, ExposureMode, FnType, ForeachType, Kind, Member, ModuleId, Name, Param, Premise, Program, Seq, Tables, Type, TypeDecl, TypeKind};
+use package::kurs::core::{Exposure, ExposureMode, FnType, ForeachType, Kind, Member, ModuleId, Name, Param, Premise, Program, Seq, Tables, Type, TypeDecl, TypeKind, closure_members};
 use package::kurs::core as C;
 use package::kurs::sexpr::located;
 use package::syntax::ast::{Pos, no_pos};
@@ -229,6 +229,7 @@ fn type_tag(&cx: Domain!['k], t: Type['k]) -> u32 {
         NonNull(_x) => 15u32,
         Obligation(_x) => 16u32,
         Ownership(_x) => 17u32,
+        Closure(_x, _y) => 18u32,
     }
 }
 
@@ -277,6 +278,10 @@ fn map_children(@cx: Domain!['k], table: Tables['k], ty: Type['k], transform: cl
                 i = i + 1usize;
             }
             table.structure(@cx, out)
+        },
+        Closure(env, code) => {
+            let e = transform(@cx, env);
+            table.closure_type(@cx, e, transform(@cx, code))
         },
         Enum(variants) => {
             let out: ArenaVec[Member['k], 'k] = ArenaVec::new(@cx);
@@ -495,6 +500,10 @@ fn free_names_in(@cx: Domain!['k], ty: Type['k], bound: ArenaSet[Name['k], Unkey
         Array(elem, _length) => free_names_in(@cx, elem, bound, only, out),
         Tuple(elems) => free_names_all(@cx, elems, bound, only, out),
         Struct(fields) => free_names_members(@cx, fields, bound, only, out),
+        Closure(env, code) => {
+            free_names_in(@cx, env, bound, only, out);
+            free_names_in(@cx, code, bound, only, out);
+        },
         Enum(variants) => free_names_members(@cx, variants, bound, only, out),
         _ => (),
     }
@@ -543,6 +552,7 @@ fn any_type_child(&cx: Domain!['k], ty: Type['k], visit: closure[Env](&_: Domain
         Named(_name, args) => args.any(&cx, visit),
         Tuple(elems) => elems.any(&cx, visit),
         Struct(fields) => fields.any(&cx, |&cx, field: Member['k]| visit(&cx, field.ty)),
+        Closure(env, code) => visit(&cx, env) || visit(&cx, code),
         Enum(variants) => variants.any(&cx, |&cx, variant: Member['k]| visit(&cx, variant.ty)),
         Exists(_binders, body) => visit(&cx, body),
         Foreach(f) => visit(&cx, f.source) || visit(&cx, f.body),
@@ -579,6 +589,10 @@ fn skolems(@cx: Domain!['k], part: Type['k], found: ArenaSet[Name['k], Unkeyed, 
         Named(_name, args) => skolems_all(@cx, args, found),
         Tuple(elems) => skolems_all(@cx, elems, found),
         Struct(fields) => skolems_members(@cx, fields, found),
+        Closure(env, code) => {
+            skolems(@cx, env, found);
+            skolems(@cx, code, found);
+        },
         Enum(variants) => skolems_members(@cx, variants, found),
         Array(elem, _length) => skolems(@cx, elem, found),
         Ptr(inner) => skolems(@cx, inner, found),
@@ -629,6 +643,7 @@ fn children(@cx: Domain!['k], ty: Type['k]) -> ArenaVec[Type['k], 'k] {
         Tuple(elems) => elems.to_vec(@cx),
         Struct(fields) => member_types(@cx, fields),
         Enum(variants) => member_types(@cx, variants),
+        Closure(env, code) => ArenaVec::two(@cx, env, code),
         Named(_name, args) => args.to_vec(@cx),
         Exists(_binders, body) => ArenaVec::one(@cx, body),
         Foreach(f) => ArenaVec::two(@cx, f.source, f.body),
@@ -920,6 +935,10 @@ fn equal_noting(@cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k], foun
             },
             _ => false,
         },
+        Closure(e, c) => match b.kind(&cx) {
+            Closure(f, d) => equal_noting(@cx, e, f, env, found) && equal_noting(@cx, c, d, env, found),
+            _ => false,
+        },
         Struct(xs) => match b.kind(&cx) {
             Struct(ys) => equal_members(@cx, xs, ys, env, found),
             _ => false,
@@ -982,6 +1001,7 @@ fn alpha_hash_at(&cx: Domain!['k], t: Type['k], state: H, depth: u32) -> H {
         Prim(x) => x.hash(&cx, state.write_u64(1u64)),
         Named(x, xs) => if xs.is_empty(&cx) { state.write_u64(3u64) } else { alpha_types(&cx, x.hash(&cx, state.write_u64(3u64)), xs, d) },
         Struct(ms) => alpha_members(&cx, state.write_u64(4u64), ms, d),
+        Closure(e, c) => alpha_hash_at(&cx, c, alpha_hash_at(&cx, e, state.write_u64(19u64), d), d),
         Enum(ms) => alpha_members(&cx, state.write_u64(5u64), ms, d),
         Tuple(xs) => alpha_types(&cx, state.write_u64(6u64), xs, d),
         Array(x, n) => alpha_hash_at(&cx, x, state.write_u64(7u64), d).write_u64(n),
@@ -1167,6 +1187,7 @@ exposed(package) impl Types['k] {
                 }
                 all
             },
+            Closure(_e, _c) => false,
             Array(elem, _length) => self.zero_size_at(@cx, elem, parameters),
             Exists(_binders, body) => self.zero_size_at(@cx, body, parameters),
             _ => false,
@@ -1379,6 +1400,10 @@ exposed(package) impl Types['k] {
                 }
                 product(&cx, parts)
             },
+            Closure(env, code) => {
+                let parts: ArenaVec[Option[(u64, u64)], 'k] = ArenaVec::two(@cx, self.layout(@cx, env), self.layout(@cx, code));
+                product(&cx, parts)
+            },
             Enum(variants) => {
                 match self.niche_variant(@cx, variants) {
                     Some(held) => return self.layout(@cx, variants.at(&cx, held).ty),
@@ -1440,6 +1465,9 @@ exposed(package) impl Types['k] {
             },
             Struct(fields) => {
                 parts.append(@cx, fields.to_vec(@cx));
+            },
+            Closure(env, code) => {
+                parts.append(@cx, closure_members(@cx, self.table, env, code));
             },
             Tuple(elems) => {
                 var i = 0usize;
@@ -1820,10 +1848,11 @@ exposed(package) impl Types['k] {
         Option::None
     }
 
-    // The component types of a product (struct, tuple or array).
+    // The component types of a product (struct, closure, tuple or array).
     fn fields(self, @cx: Domain!['k], ty: Type['k], home: Option[ModuleId['k]]) -> ArenaVec[Type['k], 'k] {
         match self.shape(@cx, ty, home).kind(&cx) {
             Struct(fields) => member_types(@cx, fields),
+            Closure(env, code) => ArenaVec::two(@cx, env, code),
             Tuple(elems) => elems.to_vec(@cx),
             Array(elem, length) => {
                 let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
@@ -2246,19 +2275,6 @@ fn source_members(@cx: Domain!['k], out: Buffer!, ms: Seq[Member['k], 'k], varia
     out
 }
 
-// The environment and the code of a closure, a struct of `env` and `code`, a function of the
-// environment and the arguments; None for any other struct.
-forall 'k.
-fn closure_parts(&cx: Domain!['k], fields: Seq[Member['k], 'k]) -> Option[(Type['k], FnType['k])] {
-    if fields.len(&cx) != 2usize || !fields.at(&cx, 0usize).name.is(&cx, "env") || !fields.at(&cx, 1usize).name.is(&cx, "code") {
-        return Option::None;
-    }
-    match fields.at(&cx, 1usize).ty.kind(&cx) {
-        Fn(f) => if f.params.is_empty(&cx) { Option::None } else { Option::Some.((fields.at(&cx, 0usize).ty, f)) },
-        _ => Option::None,
-    }
-}
-
 // A closure as source writes its type: `closure(A, @_: B) -> R`, with `[Env]` after `closure` when its
 // environment is known.
 forall 'k.
@@ -2307,10 +2323,11 @@ fn source(@cx: Domain!['k], ty: Type['k], surface: Surface['k]) -> Str['k] {
             (if elems.len(&cx) == 1usize { out.put(",)") } else { out.put(")") }).save(@cx)
         },
         Array(elem, length) => Buffer!::new().put("[").write(&cx, source(@cx, elem, surface)).put("; ").put(length).put("]").save(@cx),
-        Struct(fields) => match closure_parts(&cx, fields) {
-            Some(env, code) => source_closure(@cx, env, code, surface),
-            None => source_members(@cx, Buffer!::new().put("struct { "), fields, false, surface).put(" }").save(@cx),
+        Closure(env, code) => match code.kind(&cx) {
+            Fn(f) => source_closure(@cx, env, f, surface),
+            _ => render(@cx, ty),
         },
+        Struct(fields) => source_members(@cx, Buffer!::new().put("struct { "), fields, false, surface).put(" }").save(@cx),
         Enum(variants) => source_members(@cx, Buffer!::new().put("enum { "), variants, true, surface).put(" }").save(@cx),
         Exists(binders, body) => {
             var out = Buffer!::new().put("exists ");
@@ -2405,6 +2422,7 @@ fn render(@cx: Domain!['k], ty: Type['k]) -> Str['k] {
         Tuple(elems) => replace_all(@cx, render_all(@cx, Buffer!::new().put("(tuple "), elems).put(")").save(@cx), Str::from_static(&cx, " )"), Str::from_static(&cx, ")")),
         Array(elem, length) => Buffer!::new().put("(array ").write(&cx, render(@cx, elem)).put(" ").put(length).put(")").save(@cx),
         Struct(fields) => render_members(@cx, Buffer!::new().put("(struct "), fields).put(")").save(@cx),
+        Closure(env, code) => Buffer!::new().put("(closure ").write(&cx, render(@cx, env)).put(" ").write(&cx, render(@cx, code)).put(")").save(@cx),
         Enum(variants) => render_members(@cx, Buffer!::new().put("(enum "), variants).put(")").save(@cx),
         Exists(binders, body) => {
             var out = Buffer!::new().put("(exists (");

@@ -688,6 +688,7 @@ fn settled(&cx: Domain!['k], ty: Type['k]) -> bool {
         Tuple(elems) => all_settled(&cx, elems),
         Named(_name, args) => all_settled(&cx, args),
         Struct(fields) => members_settled(&cx, fields),
+        Closure(env, code) => settled(&cx, env) && settled(&cx, code),
         Enum(variants) => members_settled(&cx, variants),
         Exists(_b, body) => settled(&cx, body),
         Foreach(f) => settled(&cx, f.source) && settled(&cx, f.body),
@@ -4132,7 +4133,7 @@ impl Body['k] {
         let code_params = ArenaVec::one(@cx, env);
         code_params.append(@cx, params);
         let code = self.table(&cx).function(@cx, code_params, ret, false, places, shared);
-        let value = self.table(&cx).structure(@cx, ArenaVec::two(@cx, Member.{ name: self.table(&cx).name(@cx, "env"), ty: env }, Member.{ name: self.table(&cx).name(@cx, "code"), ty: code }));
+        let value = self.table(&cx).closure_type(@cx, env, code);
         if lent.is_empty() { value } else { C::lent_closure(@cx, self.table(&cx), value, lent.is(&cx, "&")) }
     }
 
@@ -4561,7 +4562,7 @@ impl Body['k] {
         }
     }
 
-    // A call of a value: a closure `{env, code}`, or a function pointer.
+    // A call of a value: a closure or a function pointer.
     fn call_value(self, @cx: Domain!['k], c: S::Call['k]) -> Type['k] {
         // a closure place whose code takes its environment as a place, which the call lends
         if self.is_place(&cx, c.callee.copy(&cx)) {
@@ -4606,35 +4607,12 @@ impl Body['k] {
         let ptypes: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         let places: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
         let shared: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
-        let closure_fields = match s.kind(&cx) {
-            Struct(fields) => {
-                var has_code = false;
-                var i = 0usize;
-                while i < fields.len(&cx) {
-                    if fields.at(&cx, i).name.is(&cx, "code") {
-                        has_code = true;
-                    }
-                    i = i + 1usize;
-                }
-                if has_code { Option::Some.(fields) } else { Option::None }
-            },
-            _ => Option::None,
-        };
-        let ret = match closure_fields {
-            Some(fields) => {
+        let ret = match C::closure_code(&cx, s) {
+            Some(code) => {
                 self.require_visible_shape(@cx, w.callee, pos);
-                if fields.len(&cx) != 2usize || !fields.at(&cx, 0usize).name.is(&cx, "env") || !fields.at(&cx, 1usize).name.is(&cx, "code") {
-                    self.fails(&cx, "a closure must have exactly env and code fields, in that order", pos);
+                if code.places.contains(&cx, 0usize) {
+                    self.fails(&cx, "a closure lent to a call is called through the place it is lent as", pos);
                 }
-                let env = fields.at(&cx, 0usize).ty;
-                let code = match self.shape(@cx, fields.at(&cx, 1usize).ty, pos).kind(&cx) {
-                    Fn(f) => f,
-                    _ => self.fails(&cx, "a closure code field must have a function type", pos),
-                };
-                if code.params.is_empty(&cx) || code.places.contains(&cx, 0usize) {
-                    self.fails(&cx, "a closure code function must take its environment by value first", pos);
-                }
-                self.unify_at(@cx, env, code.params.at(&cx, 0usize), pos);
                 self.results(&cx).calls.insert(@cx, w.call.id, Callee::Closure);
                 ptypes.append(@cx, code.params.skip(@cx, 1usize));
                 var i = 0usize;
@@ -5442,6 +5420,7 @@ fn head_constructor(&cx: Domain!['k], ty: Type['k], params: ArenaVec[Param['k], 
         Foreach(_f) => (14u32, empty),
         Fn(_f) => (15u32, empty),
         Meta(_m) => (16u32, empty),
+        Closure(_e, _c) => (17u32, empty),
     };
     Option::Some.((tag, name))
 }

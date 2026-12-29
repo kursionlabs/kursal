@@ -1690,7 +1690,7 @@ class FnInfer:
                 if local.id not in frame.changed and not local.mutable:
                     self.mutable_capture(name, local, pos)
         env = C.Tuple(tuple(l.type for _, l, _ in frame.locals))
-        closure = C.Struct((("env", env), ("code", C.Fn((env, *params), ret, places=places, shared=shared))))
+        closure = C.Closure(env, C.Fn((env, *params), ret, places=places, shared=shared))
         return C.lent_closure(closure, lent) if lent else closure
 
     def mutable_capture(self, name: str, local: Local, pos: Optional[Position]) -> None:
@@ -1966,12 +1966,12 @@ class FnInfer:
         return self.call_value(expr)
 
     def call_value(self, expr: S.Call) -> C.Type:
-        """A call of a value: a closure `{env, code}`, or a function pointer; or of a closure place whose code
-        takes its environment as a place, which the call lends."""
+        """A call of a value: a closure or a function pointer; or of a closure place whose code takes its
+        environment as a place, which the call lends."""
         if self.is_place(expr.callee):
             s = zonk(self.place_type(expr.callee))
-            code = dict(s.fields).get("code") if isinstance(s, C.Struct) else None
-            if isinstance(code, C.Fn) and 0 in code.places:
+            code = s.code if isinstance(s, C.Closure) else None
+            if code is not None and 0 in code.places:
                 mode = "&" if 0 in code.shared else "&mut"
                 self.place_type(expr.callee, lend=mode)
                 expr.call = LentClosureCall(mode)
@@ -1986,17 +1986,11 @@ class FnInfer:
             places: Set[int]
             shared: Set[int]
             s = self.shape(callee, expr.pos)
-            if isinstance(s, C.Struct) and dict(s.fields).get("code") is not None:
+            if isinstance(s, C.Closure):
                 self.require_visible_shape(callee, expr.pos)
-                if tuple(name for name, _ in s.fields) != ("env", "code"):
-                    fail("a closure must have exactly env and code fields, in that order", expr.pos)
-                env, code_type = s.fields[0][1], s.fields[1][1]
-                code = self.shape(code_type, expr.pos)
-                if not isinstance(code, C.Fn):
-                    fail("a closure code field must have a function type", expr.pos)
-                if not code.params or 0 in code.places:
-                    fail("a closure code function must take its environment by value first", expr.pos)
-                self.unify(env, code.params[0], expr.pos)
+                code = s.code
+                if 0 in code.places:
+                    fail("a closure lent to a call is called through the place it is lent as", expr.pos)
                 expr.call = ClosureCall()
                 ptypes, ret = list(code.params[1:]), code.ret
                 places, shared = {k - 1 for k in code.places}, {k - 1 for k in code.shared}

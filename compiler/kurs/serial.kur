@@ -264,6 +264,21 @@ fn parse_type(@cx: Domain!['k], table: Tables['k], form: Form['k]) -> Type['k] {
     if head.is(&cx, "enum") {
         return table.enumeration(@cx, parse_members(@cx, table, rest.items));
     }
+    if head.is(&cx, "closure") {
+        if rest.len(&cx) != 2usize {
+            fail_on("closure requires an environment and code", form);
+        }
+        let env = parse_type(@cx, table, rest.at(&cx, 0usize));
+        let code = parse_type(@cx, table, rest.at(&cx, 1usize));
+        let takes_env = match code.kind(&cx) {
+            Fn(f) => !f.params.is_empty(&cx),
+            _ => false,
+        };
+        if !takes_env {
+            fail_on("a closure's code is a function type taking the environment first", form);
+        }
+        return table.closure_type(@cx, env, code);
+    }
     if head.is(&cx, "tuple") {
         return table.tuple_of(@cx, parse_types(@cx, table, rest.items));
     }
@@ -1018,6 +1033,7 @@ fn write_type(@cx: Domain!['k], ty: Type['k]) -> Str['k] {
             form_text(@cx, parts)
         },
         Struct(fields) => headed(@cx, "struct", members(@cx, fields)),
+        Closure(env, code) => headed(@cx, "closure", ArenaVec::two(@cx, write_type(@cx, env), write_type(@cx, code))),
         Enum(variants) => headed(@cx, "enum", members(@cx, variants)),
         Tuple(elems) => headed(@cx, "tuple", write_types(@cx, elems)),
         Array(elem, length) => headed(@cx, "array", ArenaVec::two(@cx, write_type(@cx, elem), Buffer!::new().put(length).save(@cx))),

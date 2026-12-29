@@ -1567,7 +1567,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         # them as brand parameters.
         self.check_closed(ty, self.open_brands)
         code = C.lent_code(ty)
-        assert code is not None and isinstance(ty, C.Struct)
+        assert code is not None and isinstance(ty, C.Closure)
         values: list[tuple[str, C.Type]] = []
         shared: list[tuple[str, C.Type]] = []
         mutable: list[tuple[str, C.Type]] = []
@@ -2052,8 +2052,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
     def expr_closure(self, expr: S.Closure) -> Optional[str]:
         ty = self.substitute_type(expr.ty)
         self.check_closed(ty)
-        assert isinstance(ty, C.Struct)
-        env_ty, code_ty = ty.fields[0][1], ty.fields[1][1]
+        assert isinstance(ty, C.Closure)
+        env_ty, code_ty = ty.env, ty.code
         vals = self.operands([self.bindings[c.binder_id] for c in expr.captures])
         if vals is None:
             return None
@@ -2236,10 +2236,9 @@ class ClosureLower(Lifted[S.Closure]):
     """A closure's body. A lent closure's code takes its Copy captures, one value, then the places it lends
     shared and `&mut`, one parameter apiece (`lent`: their types, and each capture's kind)."""
 
-    def __init__[P: S.Fn | S.Closure | S.Foreach](self, parent: FnLower[P], expr: S.Closure, ty: C.Struct,
+    def __init__[P: S.Fn | S.Closure | S.Foreach](self, parent: FnLower[P], expr: S.Closure, ty: C.Closure,
                                                   lent: Optional[LentLayout] = None) -> None:
-        lowering, (env_ty, code_ty) = parent.lowering, (ty.fields[0][1], ty.fields[1][1])
-        assert isinstance(code_ty, C.Fn)
+        lowering, (env_ty, code_ty) = parent.lowering, (ty.env, ty.code)
         name = f"{parent.name}#closure{next(lowering.closures)}"
         if lent is not None:
             env_ty, shared, mutable, _, code_ty = lent
@@ -2365,8 +2364,8 @@ def special_envs(sig: Sig | C.Method) -> set[str]:
     envs = set()
     for k in lent_params(sig):
         ty = sig.ptypes[k]
-        assert isinstance(ty, C.Struct)
-        env = ty.fields[0][1]
+        assert isinstance(ty, C.Closure)
+        env = ty.env
         if not isinstance(env, C.Named) or env.args:
             fail("internal error: a lent closure parameter's environment is not a type parameter")
         envs.add(env.name)

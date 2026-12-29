@@ -100,9 +100,9 @@ class SignatureTests(unittest.TestCase):
         env = sig.params[-1]
         self.assertEqual(len(sig.params), 2)
         f, g = sig.ptypes[0], sig.ptypes[1]
-        self.assertEqual(f.fields[0], ("env", C.Named(env.name)))
-        self.assertEqual(f.fields[1][1].places, frozenset({1}))
-        self.assertEqual(g.fields[0], ("env", C.Prim("u8")))
+        self.assertEqual(f.env, C.Named(env.name))
+        self.assertEqual(f.code.places, frozenset({1}))
+        self.assertEqual(g.env, C.Prim("u8"))
 
     def test_traits_and_instances(self):
         s = sigs_of("forall Self -> Item. trait Next { fn step(@it: Self) -> Item; }\n"

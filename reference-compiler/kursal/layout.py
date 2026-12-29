@@ -197,7 +197,7 @@ class Walk:
                 self.niches += 1
                 self.walk(owner, payload, active, bound, aliases)
                 self.niches -= 1
-        elif isinstance(ty, (C.Tuple, C.Struct, C.Enum, C.Array)) and aliases:
+        elif isinstance(ty, (C.Tuple, C.Struct, C.Closure, C.Enum, C.Array)) and aliases:
             return
         else:
             for child in children(ty):

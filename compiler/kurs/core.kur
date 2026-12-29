@@ -893,6 +893,11 @@ exposed enum TypeKind {
     Exists(Seq[Name['k], 'k], Type['k]),
     Foreach(ForeachType['k]),
     Fn(FnType['k]),
+    // A closure: its environment and its code, a function type taking the environment first, laid out
+    // as a struct of the two. No struct is a closure: the source calls, passes and constrains one but
+    // neither destructures nor projects it; KURS makes and opens one with `construct` and `destruct` of
+    // its two members, `env` and `code` (`closure_members`).
+    Closure(Type['k], Type['k]),
     // An inference variable, by its identity: its solution may change, and a type holding it is the
     // same type before and after. Zonking makes the solved type.
     Meta(Meta['k]),
@@ -961,6 +966,7 @@ instance Hash[TypeKind['k], Domain!['k], H] {
             NonNull(x) => x.hash(&cx, state.write_u64(16u64)),
             Obligation(x) => x.hash(&cx, state.write_u64(17u64)),
             Ownership(x) => x.hash(&cx, state.write_u64(18u64)),
+            Closure(e, c) => c.hash(&cx, e.hash(&cx, state.write_u64(19u64))),
         }
     }
 }
@@ -1038,6 +1044,10 @@ instance Eq[TypeKind['k], TypeKind['k], Domain!['k]] {
             },
             Meta(x) => match b {
                 Meta(y) => x.id() == y.id(),
+                _ => false,
+            },
+            Closure(e, c) => match b {
+                Closure(f, d) => e.eq(&cx, f) && c.eq(&cx, d),
                 _ => false,
             },
         };
@@ -1213,6 +1223,11 @@ exposed(package) impl Tables['k] {
 
     fn function(self, @cx: Domain!['k], params: ArenaVec[Type['k], 'k], ret: Type['k], is_unsafe: bool, places: ArenaVec[usize, 'k], shared: ArenaVec[usize, 'k]) -> Type['k] {
         self.make(@cx, TypeKind::Fn.(FnType.{ params: Seq::view(params), ret, is_unsafe, places: Seq::view(places), shared: Seq::view(shared) }))
+    }
+
+    // The closure with environment `env` and code `code`, a function type taking the environment first.
+    fn closure_type(self, @cx: Domain!['k], env: Type['k], code: Type['k]) -> Type['k] {
+        self.make(@cx, TypeKind::Closure.(env, code))
     }
 
     fn meta(self, @cx: Domain!['k], m: Meta['k]) -> Type['k] {
@@ -1466,15 +1481,15 @@ fn ancestor_in(&cx: Domain!['k], paths: ArenaSet[Str['k], Unkeyed, 'k], path: St
     paths.contains(&cx, path) || strict_ancestor_in(&cx, paths, path)
 }
 
-// The closure type `{env, code}` `ty` with its code taking the environment as a place lent in `mode`:
-// the type of a closure parameter lent `&` or `@`, and of a closure literal lent to a call.
+// The closure type `ty` with its code taking the environment as a place lent in `mode`: the type of a
+// closure parameter lent `&` or `@`, and of a closure literal lent to a call.
 forall 'k.
 fn lent_closure(@cx: Domain!['k], table: Tables['k], ty: Type['k], shared: bool) -> Type['k] {
-    let fields = match ty.kind(&cx) {
-        Struct(fields) => fields,
+    let (env, code_ty) = match ty.kind(&cx) {
+        Closure(e, c) => (e, c),
         _ => return ty,
     };
-    let code = match fields.at(&cx, 1usize).ty.kind(&cx) {
+    let code = match code_ty.kind(&cx) {
         Fn(f) => f,
         _ => return ty,
     };
@@ -1487,24 +1502,34 @@ fn lent_closure(@cx: Domain!['k], table: Tables['k], ty: Type['k], shared: bool)
         lent_shared.insert(@cx, 0usize, 0usize);
     }
     let lent = table.function(@cx, code.params.to_vec(@cx), code.ret, code.is_unsafe, places, lent_shared);
-    table.structure(@cx, ArenaVec::two(@cx, fields.at(&cx, 0usize), Member.{ name: fields.at(&cx, 1usize).name, ty: lent }))
+    table.closure_type(@cx, env, lent)
+}
+
+// A closure's members as a struct's fields, in layout order: `env`, then `code`.
+forall 'k.
+fn closure_members(@cx: Domain!['k], table: Tables['k], env: Type['k], code: Type['k]) -> ArenaVec[Member['k], 'k] {
+    ArenaVec::two(@cx, Member.{ name: table.name(@cx, "env"), ty: env }, Member.{ name: table.name(@cx, "code"), ty: code })
+}
+
+// The code of a closure type, a function type.
+forall 'k.
+fn closure_code(&cx: Domain!['k], ty: Type['k]) -> Option[FnType['k]] {
+    match ty.kind(&cx) {
+        Closure(_e, c) => match c.kind(&cx) {
+            Fn(f) => Option::Some.(f),
+            _ => Option::None,
+        },
+        _ => Option::None,
+    }
 }
 
 // The code of `ty` when it is a lent closure's type (`lent_closure`), whose code takes its environment
 // as a place.
 forall 'k.
 fn lent_code(&cx: Domain!['k], ty: Type['k]) -> Option[FnType['k]] {
-    match ty.kind(&cx) {
-        Struct(fields) => {
-            if fields.len(&cx) != 2usize || !fields.at(&cx, 0usize).name.is(&cx, "env") || !fields.at(&cx, 1usize).name.is(&cx, "code") {
-                return Option::None;
-            }
-            match fields.at(&cx, 1usize).ty.kind(&cx) {
-                Fn(f) => if f.places.contains(&cx, 0usize) { Option::Some.(f) } else { Option::None },
-                _ => Option::None,
-            }
-        }
-        _ => Option::None,
+    match closure_code(&cx, ty) {
+        Some(f) => if f.places.contains(&cx, 0usize) { Option::Some.(f) } else { Option::None },
+        None => Option::None,
     }
 }
 

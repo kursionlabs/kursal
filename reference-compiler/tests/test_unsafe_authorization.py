@@ -37,10 +37,6 @@ class UnsafeAuthorizationTests(unittest.TestCase):
     def test_function_values_require_authorization(self):
         self.reject('fn bad(f: unsafe fn() -> u32) -> u32 { f() }')
 
-    def test_closure_code_requires_authorization(self):
-        self.reject('''exposed struct Callable { env: u32, code: unsafe fn(u32) -> u32 }
-            fn bad(f: Callable) -> u32 { f() }''')
-
     def test_trait_call_requires_authorization(self):
         self.reject('''forall T. trait Read { unsafe fn read(x: T) -> u32; }
             forall T where Read[T]. fn bad(x: T) -> u32 { Read[T]::read(x) }''')

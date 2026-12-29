@@ -61,6 +61,8 @@ def _parts(ty: C.Type, scope: tuple[str, ...], key: Callable[[C.Type, tuple[str,
             return (type(ty).__name__, *(encode((n, key(t, scope))) for n, t in fields))
         case C.Array(elem=t, length=n):
             return ("array", str(n), key(t, scope))
+        case C.Closure(env=env, code=code):
+            return ("closure", key(env, scope), key(code, scope))
         case C.Ptr(inner=t) | C.NonNull(inner=t) | C.Brand(brand=t) | C.Obligation(inner=t) | C.Ownership(inner=t):
             return (type(ty).__name__, key(t, scope))
         case C.Exists(binders=names, body=t):
