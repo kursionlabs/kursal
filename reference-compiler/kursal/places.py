@@ -8,7 +8,7 @@ from collections.abc import Set
 from dataclasses import dataclass, field
 from typing import Never as NoReturn, Optional
 
-from .core import Enum, Exists, Kind, ModuleId, Skolem, Struct, Tuple, Type, ancestor_in, overlap, prefix, root_of
+from .core import Closure, Enum, Exists, closure_fields, Kind, ModuleId, Skolem, Struct, Tuple, Type, ancestor_in, overlap, prefix, root_of
 from .sexpr import KursError, Position
 from .types import Types, subst
 
@@ -103,6 +103,8 @@ class PlaceRules:
                     component = elems[index] if index is not None else None
                 case Struct(fields=fields):
                     component = dict(fields).get(seg)
+                case Closure() as closure:
+                    component = dict(closure_fields(closure)).get(seg)
                 case _:
                     component = None
             if component is None:
@@ -141,6 +143,8 @@ class PlaceRules:
                 return self.no_linear(f"{path}.{variant}", dict(variants)[variant])
             case Struct(fields=rows) if decomposed:
                 pass
+            case Closure() as closure if decomposed:
+                rows = closure_fields(closure)
             case Tuple(elems=elems) if decomposed:
                 rows = tuple((str(i), e) for i, e in enumerate(elems))
             case _:

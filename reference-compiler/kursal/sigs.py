@@ -538,7 +538,7 @@ class Signatures:
         code = C.Fn((environment, *(self.type(p, scope) for _, p in params)), self.type(ret, scope),
                     places=frozenset(i + 1 for i, (lend, _) in enumerate(params) if lend),
                     shared=frozenset(i + 1 for i, (lend, _) in enumerate(params) if lend == "&"))
-        return C.Struct((("env", environment), ("code", code)))
+        return C.Closure(environment, code)
 
     def type_exists(self, type_expr: S.TExists, scope: Scope) -> C.Type:
         """An existential type, whose binders are new brands, distinct and shadowing none in scope."""

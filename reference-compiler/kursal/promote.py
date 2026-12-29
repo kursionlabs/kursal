@@ -64,6 +64,8 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
                 fields = tuple((str(k), t) for k, t in enumerate(shape.elems))
             elif isinstance(shape, C.Struct):
                 fields = shape.fields
+            elif isinstance(shape, C.Closure):
+                fields = C.closure_fields(shape)
             else:
                 unsupported(path)
                 return

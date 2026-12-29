@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from itertools import count
 from typing import Optional
 
-from .core import (BOOL, COPY, INTEGERS, WIDTHS, Array, Brand, Enum, Obligation, Ownership, Exists, Fn, Foreach, Named, Never, NonNull, Prim,
+from .core import (BOOL, COPY, INTEGERS, WIDTHS, Array, Brand, Closure, Enum, closure_fields, Obligation, Ownership, Exists, Fn, Foreach, Named, Never, NonNull, Prim,
                    Ptr, Kind, ModuleId, Premise, Program, Skolem, Struct, Tuple, Type, TypeDecl, compilation_cache)
 from .sexpr import KursError, Position, counted
 
@@ -90,6 +90,10 @@ def map_children(ty: Type, transform: Callable[[Type], Type]) -> Type:
             return Foreach(binder, indirect, transform(source), transform(body))
         case Fn(params=params, ret=ret):
             return Fn(tuple(transform(p) for p in params), transform(ret), ty.unsafe, ty.places, ty.shared)
+        case Closure(env=env, code=code):
+            mapped = transform(code)
+            assert isinstance(mapped, Fn)
+            return Closure(transform(env), mapped)
     return ty
 
 
@@ -245,6 +249,8 @@ def children(ty: Type) -> tuple[Type, ...]:
             return (source, body)
         case Fn(params=params, ret=ret):
             return (*params, ret)
+        case Closure(env=env, code=code):
+            return (env, code)
     return ()
 
 
@@ -328,6 +334,8 @@ def equal_noting(a: Type, b: Type, env: AlphaEnv, found: Optional[list[str]]) ->
             return all(equal_noting(x, y, env, found) for x, y in zip(a.params, b.params)) and equal_noting(a.ret, b.ret, env, found)
         case (Struct(fields=fa), Struct(fields=fb)) | (Enum(variants=fa), Enum(variants=fb)):
             return len(fa) == len(fb) and all(n == m and equal_noting(x, y, env, found) for (n, x), (m, y) in zip(fa, fb))
+        case Closure(), Closure():
+            return equal_noting(a.env, b.env, env, found) and equal_noting(a.code, b.code, env, found)
         case Array(), Array():
             return a.length == b.length and equal_noting(a.elem, b.elem, env, found)
         case Tuple(elems=xs), Tuple(elems=ys):
@@ -398,6 +406,8 @@ class Types:
                 return all(self.zero_size(t, parameters) for t in elems)
             case Struct(fields=fields):
                 return all(self.zero_size(t, parameters) for _, t in fields)
+            case Closure():
+                return False
             case Array(elem=elem):
                 return self.zero_size(elem, parameters)
             case Exists(body=body):
@@ -460,6 +470,8 @@ class Types:
                 return self._product([self.layout(t) for t in elems])
             case Struct(fields=fields):
                 return self._product([self.layout(t) for _, t in fields])
+            case Closure(env=env, code=code):
+                return self._product([self.layout(env), self.layout(code)])
             case Enum(variants=variants):
                 held = self.niche_variant(variants)
                 if held is not None:
@@ -501,6 +513,8 @@ class Types:
                 return ()
             case Struct(fields=fields):
                 parts = list(fields)
+            case Closure() as closure:
+                parts = list(closure_fields(closure))
             case Tuple(elems=elems):
                 parts = [(str(k), e) for k, e in enumerate(elems)]
             case Array(elem=elem):
@@ -715,10 +729,12 @@ class Types:
                     return ty
 
     def fields(self, ty: Type, module: Optional[ModuleId] = None) -> tuple[Type, ...]:
-        """The component types of a product (struct, tuple or array)."""
+        """The component types of a product (struct, closure, tuple or array)."""
         match self.shape(ty, module):
             case Struct(fields=fields):
                 return tuple(f for _, f in fields)
+            case Closure(env=env, code=code):
+                return (env, code)
             case Tuple(elems=elems):
                 return elems
             case Array(elem=elem, length=length):
@@ -1002,7 +1018,7 @@ def _source(ty: Type, surface: Surface) -> str:
             return f"({all_of(elems)})"
         case Array(elem=elem, length=length):
             return f"[{go(elem)}; {length}]"
-        case Struct(fields=(("env", env), ("code", Fn(params=(_, *params), ret=ret) as code))):
+        case Closure(env=env, code=Fn(params=(_, *params), ret=ret) as code):
             # A closure: its environment, then a function of the environment and the arguments.
             shown = ", ".join(lend_text(k + 1, code) + go(p) for k, p in enumerate(params))
             environment = go(env)
@@ -1063,6 +1079,8 @@ def _render(ty: Type) -> str:
             return f"(array {go(elem)} {length})"
         case Struct(fields=fields):
             return "(struct " + " ".join(f"({n} {go(f)})" for n, f in fields) + ")"
+        case Closure(env=env, code=code):
+            return f"(closure {go(env)} {go(code)})"
         case Enum(variants=variants):
             return "(enum " + " ".join(f"({n} {go(f)})" for n, f in variants) + ")"
         case Exists(binders=binders, body=body):

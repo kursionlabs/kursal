@@ -212,6 +212,24 @@ class Fn(Type):
     shared: frozenset[int] = frozenset()  # the place parameters lent shared (read only); the rest are exclusive
 
 
+@dataclass(frozen=True)
+class Closure(Type):
+    """A closure: an environment and the code called with it first, laid out as a struct of the two.
+    No struct is a closure: only a closure literal or a closure type makes one, and the source calls,
+    passes and constrains it but neither destructures nor projects it. KURS makes and opens one with
+    `construct` and `destruct` of its two members, `env` and `code` (`CLOSURE_MEMBERS`)."""
+    env: Type
+    code: Fn
+
+
+CLOSURE_MEMBERS = ("env", "code")
+
+
+def closure_fields(ty: Closure) -> tuple[tuple[str, Type], ...]:
+    """A closure's members as a struct's fields, in layout order."""
+    return (("env", ty.env), ("code", ty.code))
+
+
 def _remember_hash(cls: type) -> None:
     """Give `cls` a hash computed once per value. A type shares its parts (`P[x, x]` holds one `x`), so
     the parts of a deep type are far fewer than its leaves: hashing it again at each lookup would walk
@@ -228,7 +246,7 @@ def _remember_hash(cls: type) -> None:
 
 
 for _cls in (Prim, Never, Named, Struct, Enum, Tuple, Array, Ptr, NonNull, Skolem, Brand, Ownership, Obligation,
-             Exists, Premise, Foreach, Fn):
+             Exists, Premise, Foreach, Fn, Closure):
     _remember_hash(_cls)
 
 
@@ -455,22 +473,19 @@ def ancestor_in(paths: Set[str], path: str) -> bool:
 
 
 def lent_closure(ty: Type, mode: str) -> Type:
-    """The closure type `{env, code}` `ty` with its code taking the environment as a place lent in `mode`:
-    the type of a closure parameter lent `&` or `&mut`, and of a closure literal lent to a call."""
-    assert isinstance(ty, Struct) and len(ty.fields) == 2
-    (_, env), (_, code) = ty.fields
-    assert isinstance(code, Fn)
+    """The closure type `ty` with its code taking the environment as a place lent in `mode`: the type of a
+    closure parameter lent `&` or `&mut`, and of a closure literal lent to a call."""
+    assert isinstance(ty, Closure)
+    code = ty.code
     shared = code.shared | {0} if mode == "&" else code.shared
-    return Struct((("env", env), ("code", Fn(code.params, code.ret, code.unsafe, code.places | {0}, shared))))
+    return Closure(ty.env, Fn(code.params, code.ret, code.unsafe, code.places | {0}, shared))
 
 
 def lent_code(ty: Type) -> Optional[Fn]:
     """The code of `ty` when it is a lent closure's type (`lent_closure`), whose code takes its environment
     as a place."""
-    if isinstance(ty, Struct) and [n for n, _ in ty.fields] == ["env", "code"]:
-        code = ty.fields[1][1]
-        if isinstance(code, Fn) and 0 in code.places:
-            return code
+    if isinstance(ty, Closure) and 0 in ty.code.places:
+        return ty.code
     return None
 
 

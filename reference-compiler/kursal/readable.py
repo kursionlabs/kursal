@@ -88,6 +88,8 @@ def type_text(ty: C.Type, depth: int = 0) -> str:
             modes = ", ".join(lend_mode(index, places, shared) + type_text(param, depth)
                               for index, param in enumerate(params))
             return ("unsafe " if unsafe else "") + f"fn({modes}) -> {type_text(ret, depth)}"
+        case C.Closure(env=env, code=code):
+            return f"closure[{type_text(env, depth)}] {type_text(code, depth)}"
     raise ValueError(f"unsupported readable KURS type: {ty!r}")
 
 

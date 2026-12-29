@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from typing import Optional
 from .core import (Op, ArithOp, OrderOp, EqualityOp, BitsOp, BitCountOp, FloatOp, AtomicOp, Operation, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS, INTEGERS, U32, UNIT, USIZE, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
-                   Foreach, Jmp, Jnz, Named, Never, NonNull, Prim, Ptr, Ret, Skolem, Struct, Switch, Tuple,
+                   Foreach, Jmp, Jnz, Named, Never, NonNull, Prim, Ptr, Ret, Skolem, Struct, Closure, Switch, Tuple,
                    Unreachable, Type, Kind, Program, Fun, Instance, Param, Premise, Block, Instr, Terminator, Edge, ModuleId,
                    ancestor_in, method_renaming, overlap, prefix, root_of)
 from .core import Value, Place, RawTarget, Global, operand_texts, is_lend
@@ -335,7 +335,7 @@ class Checker(PlaceRules):
             for depth in range(1, len(s)):
                 step = join(s[:depth])
                 if step in self.places.known or step in self.places.opened or \
-                        not isinstance(self.types.shape(self.path_type(step), self.module), (Struct, Tuple)):
+                        not isinstance(self.types.shape(self.path_type(step), self.module), (Struct, Closure, Tuple)):
                     return False
         return True
 

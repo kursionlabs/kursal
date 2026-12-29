@@ -29,7 +29,7 @@ import re
 from typing import NoReturn, Optional
 
 from .core import (ArithOp, BitCountOp, BitsOp, EqualityOp, FloatOp, Op, Operation, OrderOp, AtomicOp, BIT_COUNTS, FLOAT_OPS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
-                   Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Switch,
+                   Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Closure, closure_fields, Switch,
                    Tuple, Unreachable, Type, Program, Fun, Block, Const, Data, Instr, Edge, ModuleId, Terminator, overlap, root_of)
 from .core import Global, Operand, Value, Place, RawTarget, operand_of, operands_of, operand_texts, is_lend
 from .check import Checker, check_program
@@ -198,17 +198,17 @@ def _erase(ty: Type, types: Types) -> Type:
         return erase(types.expand(ty), types)
     if isinstance(ty, Fn):
         return Fn(tuple(erase(p, types) for p in ty.params), erase(ty.ret, types), places=ty.places, shared=ty.shared)
+    if isinstance(ty, Closure):
+        # Represented as a struct of its two members, environment first.
+        return Struct(tuple((n, erase(t, types)) for n, t in closure_fields(ty)))
     return map_children(ty, lambda child: erase(child, types))
 
 
 def closure_members(ty: Optional[Type]) -> Optional[tuple[Type, Type]]:
-    """The members of a closure's type, `struct {env, code}`, the code a function value."""
-    if not isinstance(ty, Struct) or len(ty.fields) != 2:
+    """The members of a closure's type, its environment and its code."""
+    if not isinstance(ty, Closure):
         return None
-    (env_name, env), (code_name, code) = ty.fields
-    if env_name != "env" or code_name != "code" or not isinstance(code, Fn):
-        return None
-    return env, code
+    return ty.env, ty.code
 
 
 def known_codes(fun: Fun) -> dict[str, tuple[Instr, bool]]:

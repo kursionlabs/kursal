@@ -642,24 +642,11 @@ fn same_code(&cx: Domain!['k], a: (Instr['k], bool), b: (Instr['k], bool)) -> bo
     true
 }
 
-// The members of a closure's type, `struct {env, code}`, the code a function value.
+// The members of a closure's type, its environment and its code.
 forall 'k.
 fn closure_members(&cx: Domain!['k], ty: Type['k]) -> Option[(Type['k], Type['k])] {
     match ty.kind(&cx) {
-        Struct(members) => {
-            if members.len(&cx) != 2usize {
-                return Option::None;
-            }
-            let env = members.at(&cx, 0usize);
-            let code = members.at(&cx, 1usize);
-            if !env.name.is(&cx, "env") || !code.name.is(&cx, "code") {
-                return Option::None;
-            }
-            match code.ty.kind(&cx) {
-                Fn(f) => Option::Some.((env.ty, code.ty)),
-                _ => Option::None,
-            }
-        },
+        Closure(env, code) => Option::Some.((env, code)),
         _ => Option::None,
     }
 }
@@ -777,6 +764,12 @@ fn erase_part(@cx: Domain!['k], ty: Type['k], types: Types['k]) -> Type['k] {
                 i = i + 1usize;
             }
             types.table.make(@cx, TypeKind::Fn.(FnType.{ params: Seq::view(params), ret: erase(@cx, f.ret, types), is_unsafe: false, places: f.places, shared: f.shared }))
+        },
+        // Represented as a struct of its two members, environment first.
+        Closure(env, code) => {
+            let e = erase(@cx, env, types);
+            let c = erase(@cx, code, types);
+            types.table.structure(@cx, C::closure_members(@cx, types.table, e, c))
         },
         _ => map_children(@cx, types.table, ty, |@cx, child: Type['k]| erase(@cx, child, types)),
     }

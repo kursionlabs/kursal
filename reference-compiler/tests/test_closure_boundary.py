@@ -197,44 +197,22 @@ forall 'a. fn weigh(w: core::cap::Brand['a], n: u32) -> u32 { n + core::mem::siz
                 (f() as i32)
             }''', 0)
 
-    def test_malformed_structural_closures_are_rejected_upstream(self):
+    def test_a_struct_is_never_a_closure(self):
+        # Whatever its fields, a struct is not called as a closure: only a closure literal or a closure
+        # type makes one.
         from kursal.infer import InferError
         cases = [
+            ('env: u32, code: fn(u32) -> u32', 'env: 4u32, code: code'),
             ('code: fn(u32) -> u32', 'code: code'),
             ('code: fn(u32) -> u32, env: u32', 'code: code, env: 4u32'),
-            ('env: u32, code: fn(u32) -> u32, extra: u32',
-             'env: 4u32, code: code, extra: 5u32'),
-            ('env: bool, code: fn(u32) -> u32', 'env: true, code: code'),
+            ('env: u32, code: fn(u32) -> u32, extra: u32', 'env: 4u32, code: code, extra: 5u32'),
         ]
         for fields, values in cases:
-            with self.subTest(fields=fields), self.assertRaisesRegex(InferError, 'closure|type mismatch'):
+            with self.subTest(fields=fields), self.assertRaisesRegex(InferError, 'Callable is not callable'):
                 self.run_source('''exposed struct Callable { ''' + fields + ''' }
                     fn code(env: u32) -> u32 { env }
                     fn main() -> i32 {
                         let f = Callable.{ ''' + values + ''' };
-                        (f() as i32)
-                    }''', 4)
-
-    def test_canonical_structural_closure_runs(self):
-        self.run_source('''exposed struct Callable { env: u32, code: fn(u32) -> u32 }
-            fn code(env: u32) -> u32 { env + 1u32 }
-            fn main() -> i32 {
-                let f = Callable.{ env: 4u32, code: code };
-                (f() as i32)
-            }''', 5)
-
-    def test_invalid_closure_code_parameter_modes(self):
-        from kursal.infer import InferError
-        cases = [
-            ('fn() -> u32', 'fn code() -> u32 { 4u32 }'),
-            ('fn(@_: u32) -> u32', 'fn code(@env: u32) -> u32 { env }'),
-        ]
-        for ty, function in cases:
-            with self.subTest(ty=ty), self.assertRaisesRegex(InferError, 'closure'):
-                self.run_source('exposed struct Callable { env: u32, code: ' + ty + ' }\n' + function + '''
-                    fn main() -> i32 {
-                        let code_value = code;
-                        let f = Callable.{ env: 4u32, code: code_value };
                         (f() as i32)
                     }''', 4)
 
