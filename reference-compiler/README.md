@@ -19,7 +19,7 @@ development tools (`pyproject.toml`, `uv.lock`); mypy checks `kursal/`.
 | Resolve | `resolve.py` | the package graph from `kur.toml`; every path bound to what it names |
 | Signatures | `sigs.py`, `formation.py`, `layout.py`, `coherence.py`, `termination.py` | declaration types in core terms, each type alias replaced by the type it stands for; folded constants, but for arithmetic on `usize` and `isize`, which the C compiler folds |
 | Inference | `infer.py`, `unify.py`, `types.py` | the type of every expression; call targets; closure captures |
-| Lowering | `lower.py`, `placeflow.py`, `promote.py` | a KURS program (`core.py`), with `&` places and block contracts |
+| Lowering | `lower.py`, `placeflow.py` | a KURS program (`core.py`), with `&` places and block contracts |
 | Checking | `check.py` | acceptance by the core rules |
 | KURS passes | `inline.py`, `copies.py` | the checked program with calls inlined and copies propagated; with `--paranoid`, checked again after each |
 | C | `plan.py`, `cgen.py`, `mangle.py` | one C translation unit |
@@ -69,7 +69,7 @@ default: a `pack` whose type is still unknown, what still waits after that, and 
 whose type is still unknown, is an error. The waiting is the one fixed point left in the compiler;
 it never leaves the body.
 
-**Lowering** (`lower.py`, `placeflow.py`, `promote.py`) reads one inferred body. Each construct
+**Lowering** (`lower.py`, `placeflow.py`) reads one inferred body. Each construct
 becomes blocks, SSA values, places and lends by its own rule. Place flow then gives every block its
 contract (which places are empty, which enums' variants are known, which views are open) in one pass
 over the blocks in reverse postorder:
@@ -79,9 +79,6 @@ over the blocks in reverse postorder:
 - a loop's head keeps the state its forward edges bring, and each back edge must bring that state
   again. The checker requires it of every edge anyway; where a back edge does not, place flow
   reports it at the loop.
-
-Promotion then turns the places whose types mention brands other than the function's own brand
-parameters into block arguments.
 
 Lowering ends with the one check that reads across bodies (`termination.check_mono_termination`). A
 generic function gets a specialization for each list of type arguments it is called at, so a recursive
@@ -96,6 +93,24 @@ that reads bodies. The C stage checks it again, for KURS written by hand.
 against its declared contract. Each instruction is checked by its own rule. Each edge's state must
 entail its target's contract, and each call must meet its callee's signature. Nothing is inferred:
 the contracts are written in KURS, so a function passes or fails whatever any other body says.
+
+A brand is named by its label, which a block binds as a brand parameter or with an `open`, and an
+edge passes a brand to its target's parameter as a `(brand $b)` argument. A local place's type may
+mention a brand of the function, `'static`, or a brand some block of the function binds (`type
+formation: a local's type may mention only a brand of its function or one a block of it binds`). Its
+contents keep their brands' identities by two rules:
+
+- a block reads, writes, lends or opens a path of a local only where every brand of the local's type
+  is in scope (`local_brand_out_of_scope`); naming the path empty in its contract reaches nothing,
+  so it needs none;
+- an edge to a block that does not declare the local empty passes each brand of the local's type the
+  function does not bind to a parameter of the target of the same name, as itself
+  (`local_brand_kept_by_edge`). Otherwise the target declares it empty, and the edge discards what it
+  holds by the ordinary rule, which a linear value fails.
+
+So a value of a brand does not outlive the blocks that bind the brand, and a loop that opens a fresh
+brand each time round starts each pass with the local empty: its head does not take the brand, and
+if it did, the next `open` of the same label would fail (`open_binder_already_scope`).
 
 **C** (`plan.py`, `cgen.py`) reads one checked function and the signatures of what it calls. The plan
 decides what the C leaves out, each by one scan:

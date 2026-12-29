@@ -431,6 +431,8 @@ exposed struct Checker {
     record: Ref[ArenaMap[(Name['k], Name['k]), Type['k], Unkeyed, 'k], 'k],
     // the roots of the place parameters lent shared (read only)
     shared_roots: ArenaSet[Name['k], Unkeyed, 'k],
+    // Each local whose type mentions brands a block binds, and those brands.
+    branded_roots: Ref[ArenaMap[Name['k], ArenaVec[Name['k], 'k], Unkeyed, 'k], 'k],
     // Shared read-only by every block that declares no empty paths.
     no_empty_paths: ArenaSet[Str['k], Unkeyed, 'k],
     // Reusable storage for nonempty contracts in first-request order within each function.
@@ -529,6 +531,7 @@ exposed(package) impl Checker['k] {
             blocks: ref_in(@cx, ArenaMap::new(@cx)),
             record: ref_in(@cx, ArenaMap::new(@cx)),
             shared_roots: ArenaSet::new(@cx),
+            branded_roots: ref_in(@cx, ArenaMap::new(@cx)),
             no_empty_paths: ArenaSet::new(@cx), set_pool: ArenaVec::new(@cx),
             working: Places::new(ArenaSet::new(@cx), ArenaMap::new(@cx), ArenaMap::new(@cx)),
             label: ref_in(@cx, table.name(@cx, "")),
@@ -791,7 +794,7 @@ exposed(package) impl Checker['k] {
             Parsed => self.formation.function(@cx, fun, outer_params, outer_premises),
             Lowered => {
                 // Lowering formed the function before its KURS passes; their output keeps its locals'
-                // brands the function's own, which every edge keeps.
+                // brands bound in the function, and the edges keep them (`edge`).
                 self.formation.enter_function(@cx, fun, outer_premises);
                 self.formation.lowered_locals(@cx, fun, params);
             },
@@ -828,11 +831,26 @@ exposed(package) impl Checker['k] {
             self.fail(&cx, "entry_parameters_disagree_signature");
         }
         let roots: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let branded: ArenaMap[Name['k], ArenaVec[Name['k], 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var l = 0usize;
         while l < fun.locals.len(&cx) {
-            roots.insert(@cx, fun.locals.at(&cx, l).name, fun.locals.at(&cx, l).ty);
+            let local = fun.locals.at(&cx, l);
+            roots.insert(@cx, local.name, local.ty);
+            let brands = free_brands(@cx, local.ty).keys(@cx);
+            let bound: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
+            var b = 0usize;
+            while b < brands.len(&cx) {
+                if !C::same_kind(function_scope.get_or(&cx, brands.at(&cx, b), Kind::Any), Kind::Brand) {
+                    bound.push(@cx, brands.at(&cx, b));
+                }
+                b = b + 1usize;
+            }
+            if !bound.is_empty(&cx) {
+                branded.insert(@cx, local.name, bound);
+            }
             l = l + 1usize;
         }
+        self.branded_roots.set(@cx, branded);
         self.rules.roots.set(@cx, roots);
         if roots.len(&cx) != fun.locals.len(&cx) {
             self.fail(&cx, "duplicate_place_root");
@@ -916,9 +934,10 @@ exposed(package) impl Checker['k] {
             state.opened.clear(@cx);
             self.rules.places.set(@cx, state);
             self.enter_opened_views(@cx, block);
+            // Naming a path empty reaches no contents, so it needs no brand of the local in scope.
             var e = 0usize;
             while e < block.empty.len(&cx) {
-                let unit = self.path_type(@cx, block.empty.at(&cx, e).text());
+                let unit = self.got(&cx, self.rules.place_type(@cx, block.empty.at(&cx, e).text()));
                 e = e + 1usize;
             }
             var n = 0usize;
@@ -1073,7 +1092,29 @@ exposed(package) impl Checker['k] {
     }
 
     fn path_type(self, @cx: Domain!['k], path: Str['k]) -> Type['k] {
+        self.root_in_scope(@cx, path);
         self.got(&cx, self.rules.place_type(@cx, path))
+    }
+
+    // A local's brands are in scope wherever it is accessed: a brand a block opens or takes is named
+    // only in that block, and an edge carries the local's contents only under the same brands.
+    fn root_in_scope(self, @cx: Domain!['k], path: Str['k]) {
+        let branded = self.branded_roots.copy(&cx);
+        if branded.is_empty(&cx) {
+            return;
+        }
+        match branded.get(&cx, self.types.table.intern(@cx, root_of(&cx, path))) {
+            Some(brands) => {
+                var b = 0usize;
+                while b < brands.len(&cx) {
+                    if !self.brand_in_scope(&cx, brands.at(&cx, b)) {
+                        self.fail(&cx, "local_brand_out_of_scope");
+                    }
+                    b = b + 1usize;
+                }
+            },
+            None => {},
+        };
     }
 
     fn view(self, @cx: Domain!['k], path: Str['k], ty: Type['k]) -> Type['k] {
@@ -1124,6 +1165,7 @@ exposed(package) impl Checker['k] {
         // What the store overwrites holds no linear contents: a Copy value, or a place whose linear
         // parts were moved out (dropping that empty linear place is its destruct in the value-only
         // translation).
+        self.root_in_scope(@cx, path.text());
         if !self.got(&cx, self.rules.storage_discardable(@cx, path.text())) {
             self.fail(&cx, "storing_into_discard_linear");
         }
@@ -1218,6 +1260,7 @@ exposed(package) impl Checker['k] {
                 if places.known.contains(&cx, step) || places.opened.contains(&cx, step) {
                     return Result::Ok.(false);
                 }
+                self.root_in_scope(@cx, step);
                 let ty = self.rules.place_type(@cx, step)?;
                 if !is_struct_or_tuple(&cx, self.types.shape(@cx, ty, self.rules.home.copy(&cx))) {
                     return Result::Ok.(false);
@@ -2447,6 +2490,31 @@ exposed(package) impl Checker['k] {
         }
         self.accounted(@cx, successor);
         let target_empty = self.empty_contract(@cx, target);
+        // A local the target does not leave empty keeps its contents under the same brands: each brand
+        // of its type the function does not bind is one the target takes, passed as itself.
+        let branded = self.branded_roots.copy(&cx);
+        let names = branded.keys(@cx);
+        var r = 0usize;
+        while r < names.len(&cx) {
+            if !target_empty.contains(&cx, names.at(&cx, r).text()) {
+                let brands = branded.get(&cx, names.at(&cx, r)).unwrap();
+                var b = 0usize;
+                while b < brands.len(&cx) {
+                    let kept = match sub.get(&cx, brands.at(&cx, b)) {
+                        Some(t) => match t.kind(&cx) {
+                            Skolem(label) => label.eq(&cx, brands.at(&cx, b)),
+                            _ => false,
+                        },
+                        None => false,
+                    };
+                    if !kept {
+                        self.fail(&cx, "local_brand_kept_by_edge");
+                    }
+                    b = b + 1usize;
+                }
+            }
+            r = r + 1usize;
+        }
         self.entails(@cx, places, target, sub, target_empty);
     }
 
@@ -2470,6 +2538,9 @@ exposed(package) impl Checker['k] {
                 let path = target.empty.at(&cx, e);
                 // A path the edge already leaves empty holds nothing to discard; the block itself
                 // checks the paths it names.
+                if !places.covered(&cx, path.text()) {
+                    self.root_in_scope(@cx, path.text());
+                }
                 if !places.covered(&cx, path.text()) && !facts.proves_discardable(&cx, places, path.text()) {
                     if !self.got(&cx, self.rules.storage_discardable(@cx, path.text())) {
                         self.fail(&cx, "holds_linear_contents_assumes");

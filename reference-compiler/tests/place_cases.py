@@ -107,17 +107,32 @@ CASES = {
     # A local place whose type names a block's own brand may not reach the
     # next block full: the `open` in the loop names the same brand each time,
     # so the witness kept in it would pass for the next package's.
-    "local_block_brand_across_edge": (False, 'local types may mention only', """(fun g u32 () (locals (&q (brand $a)))
+    "local_block_brand_across_edge": (False, 'local_brand_kept_by_edge', """(fun g u32 () (locals (&q (brand $a)))
   (entry () (= %f (fresh)) (= %b (open %f ($a))) (= %u (store &q %b)) (jmp loop))
   (loop () (= %f2 (fresh)) (= %b2 (open %f2 ($a))) (= %c (load &q)) (= %u2 (store &q %b2)) (jmp loop)))"""),
-    # Even an empty declaration cannot mention a body-local brand.
-    "local_block_brand_dropped": (False, 'local types may mention only', """(fun g u32 () (locals (&q (brand $a)))
+    # The loop takes the slot empty, so its back edge drops the Copy witness: the next
+    # opening never sees it.
+    "local_block_brand_dropped": (True, None, """(fun g u32 () (locals (&q (brand $a)))
   (entry () (jmp loop))
   (loop () (empty &q) (= %f (fresh)) (= %b (open %f ($a))) (= %u (store &q %b)) (jmp loop)))"""),
-    # Emptying or reading the slot before an edge does not repair its declaration.
-    "local_block_brand_emptied": (False, 'local types may mention only', """(fun g u32 () (locals (&q (brand $a)))
+    # Read before the back edge, the witness is still dropped there.
+    "local_block_brand_emptied": (True, None, """(fun g u32 () (locals (&q (brand $a)))
   (entry () (jmp loop))
   (loop () (empty &q) (= %f (fresh)) (= %b (open %f ($a))) (= %u (store &q %b)) (= %c (load &q)) (jmp loop)))"""),
+    # The slot is left empty where the brand ends, so the next opening starts from nothing.
+    "local_block_brand_left_empty": (True, None, """(fun g u32 () (locals (&q (brand $a)))
+  (entry () (jmp loop))
+  (loop () (empty &q) (= %f (fresh)) (= %b (open %f ($a))) (= %u (store &q %b)) (jmp (next $a)))
+  (next ($a) () (= %c (load &q)) (jmp (back $a)))
+  (back ($a) () (empty &q) (jmp loop)))"""),
+    # A block that takes the brand under another name does not keep the slot's contents.
+    "local_block_brand_renamed": (False, 'local_brand_kept_by_edge', """(fun g u32 () (locals (&q (brand $a)))
+  (entry () (= %f (fresh)) (= %b (open %f ($a))) (= %u (store &q %b)) (jmp (next $a)))
+  (next ($c) () (= %r (const u32 0)) (ret %r)))"""),
+    # A block where the brand is not in scope does not reach the slot, even if it is full there.
+    "local_block_brand_out_of_scope": (False, 'local_brand_out_of_scope', """(fun g u32 () (locals (&q (brand $a)))
+  (entry () (= %f (fresh)) (= %b (open %f ($a))) (= %u (store &q %b)) (= %r (const u32 0)) (ret %r))
+  (dead () (= %c (load &q)) (= %r (const u32 0)) (ret %r)))"""),
     # Formation checks each local whole before the next: the first local's unknown type, not the
     # second's brand.
     "local_formed_in_order": (False, 'unknown type Missing', """(fun f u32 () (locals (&first Missing) (&second (brand $k)))

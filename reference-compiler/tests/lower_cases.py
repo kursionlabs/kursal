@@ -243,9 +243,6 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
     # place flow names a closure's body by the function it is in
     (TOKEN + "fn f() -> u32 {\n    let g = |x: u32| {\n        let t = Token!.{ n: x };\n        take(t) + take(t)\n    };\n    g(1u32)\n}\n",
      "6:24: p::f: value 't' has been moved or is only partially available"),
-    # promotion of locally branded values
-    (OPTION + "fn f() -> u32 { let exists 'a. w = core::cap::fresh(); var o = Option::Some.(w); let t = core::mem::enum_variant(@o); match o { Option::Some(x) => t, Option::None => 0u32 } }\n",
-     "frontend limitation: locally branded value 'o' requires"),
     ("forall 'k. fn two(@a: (core::cap::Brand['k], u32), @b: core::cap::Brand['k]) -> u32 { 0u32 }\n"
      "fn f() -> u32 { let exists 'a. w = core::cap::fresh(); var p = (w, 1u32); two(@p, @p.0) }\n", "overlap"),
     # a part a lent closure captures is named by its whole field path

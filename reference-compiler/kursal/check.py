@@ -53,6 +53,7 @@ class Checker(PlaceRules):
         super().__init__(self.formation.types)
         self.typed: dict[int, dict[tuple[str, str], Type]] = {}  # id(fun) -> {(block label, SSA name): type}, for the backend
         self.brands: set[str] = {STATIC}
+        self.scoped = True   # whether a path's root must have its brands in scope (`storage_type`)
         self.premises: tuple[Premise, ...] = ()
         self.formation.declared_premises(self.formation_holds)
 
@@ -223,8 +224,11 @@ class Checker(PlaceRules):
                 if any(set(brands) & set(other) for other in self.places.opened.values()):
                     self.fail("opened_contract_brand_names_one_view")
                 self.places.opened[path] = brands
+            # Naming a path empty reaches no contents, so it needs no brand of the local in scope.
+            self.scoped = False
             for path in block.empty:
                 self.path_type(path)
+            self.scoped = True
             for path, variant in block.known:
                 shape = self.types.shape(self.path_type(path), self.module)
                 if not isinstance(shape, Enum) or variant not in dict(shape.variants):
@@ -243,6 +247,14 @@ class Checker(PlaceRules):
             self.fail("defined_twice")
         self.env[name] = ty
         self.record[self.label, name] = ty
+
+    def storage_type(self, path: str) -> Type:
+        # A local's brands are in scope wherever it is accessed: a brand a block opens or takes is named
+        # only in that block, and an edge carries the local's contents only under the same brands.
+        root = segments(path)[0]
+        if self.scoped and root in self.roots and not free_brands(self.roots[root]) <= self.brands:
+            self.fail("local_brand_out_of_scope")
+        return super().storage_type(path)
 
     def use(self, name: str) -> Type:
         ty = self.peek(name)
@@ -1020,7 +1032,13 @@ class Checker(PlaceRules):
                 self.fail("argument_expected")
         self.accounted(self.used)
         self.used = saved
-        # A local's brands are the function's own or `'static` (formation), which every edge keeps.
+        # A local the target does not leave empty keeps its contents under the same brands: each brand of its
+        # type the function does not bind is one the target takes, passed as itself.
+        own = {p.name for p in self.params if p.kind == BRAND} | {STATIC}
+        for root, ty in self.roots.items():
+            if root not in target.empty and any(b not in own and (b not in sub or sub[b].label != b)
+                                                for b in free_brands(ty)):
+                self.fail("local_brand_kept_by_edge")
         self.entails(places, target, sub)
 
     def entails(self, places: Places, target: Block, sub: Mapping[str, Skolem]) -> None:

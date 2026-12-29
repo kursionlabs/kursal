@@ -1,10 +1,8 @@
 // Lowering: inferred surface to KURS.
 //
 // Ordinary local variables start in places, with loads and stores, and explicit CFG contracts
-// computed in one forward pass (`placeflow`). A final frontend pass (`promote`) promotes roots whose
-// contents mention nongeneric brands to SSA block arguments, decomposing projected products and
-// generating generic value adapters for lending. Only function-generic brands may remain in core
-// local declarations.
+// computed in one forward pass (`placeflow`). A local may hold a value of a brand a block opens: the
+// blocks that access it take that brand, and an edge leaving the brand's blocks leaves the local empty.
 //
 // `lower` first infers every function body in the resolved, signature-built graph. `FnLower` reads
 // what inference found, by syntax node id: local uses and binders have matching ids, calls have
@@ -32,7 +30,6 @@ use package::infer::inference::{Callee, Capture, Receiver, Results, infer, point
 use package::types::literals::valid_literal;
 use package::lower::placeflow::{PlaceFlow, place_name};
 use package::lower::entry::wrap_entry;
-use package::lower::promote::promote_locals;
 use package::types::termination::check_mono_termination;
 use package::resolve::resolver::{Decl, NameRef, Named, Resolver, listed};
 use package::resolve::lang;
@@ -549,8 +546,6 @@ exposed struct Lowering {
     // string bytes -> the data holding them
     datas: ArenaMap[Str['k], Name['k], Unkeyed, 'k],
     closures: Ref[u64, 'k],
-    // a function with branded locals (by `fun_key`) -> the types of its SSA values, for promotion
-    value_types: ArenaMap[usize, ArenaMap[Name['k], Type['k], Unkeyed, 'k], Unkeyed, 'k],
     // a function (by `fun_key`) -> where its paths meet in the source (`FnLower::sites`)
     sites: ArenaMap[usize, ArenaMap[Str['k], Str['k], Unkeyed, 'k], Unkeyed, 'k],
     // a function (by `fun_key`) -> the shared parameters of each function value it calls (`FnLower::callees`)
@@ -1066,8 +1061,7 @@ impl Lowering['k] {
         program
     }
 
-    // Plans `fun`'s place contracts, promotes its branded roots, sets its package binders apart and
-    // forms it: the function that results. An instance method's `outer` parameters and premises are
+    // Plans `fun`'s place contracts, sets its package binders apart and forms it: the function that results. An instance method's `outer` parameters and premises are
     // its instance's.
     fn plan(self, @cx: Domain!['k], flow: PlaceFlow['k], formation: Formation[Checker['k], 'k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], outer_premises: ArenaVec[C::Premise['k], 'k]) -> Fun['k] {
         let located = match fun.home {
@@ -1081,20 +1075,6 @@ impl Lowering['k] {
         flow.plan(@cx, fun, outer, self.sites.get_or(&cx, key, ArenaMap::new(@cx)), self.callees.get_or(&cx, key, ArenaMap::new(@cx)));
         self.sites.remove(@cx, key);
         self.callees.remove(@cx, key);
-        let params = outer.clone(@cx);
-        params.append(@cx, fun.params);
-        let premises = outer_premises.clone(@cx);
-        premises.append(@cx, fun.premises);
-        let value_types = self.value_types.get_or(&cx, key, ArenaMap::new(@cx));
-        self.value_types.remove(@cx, key);
-        let helpers = promote_locals(@cx, fun, self.types, params, premises, value_types, self.r, self.counter);
-        var i = 0usize;
-        while i < helpers.len(&cx) {
-            let helper = set_apart(@cx, self.types.table, helpers.at(&cx, i), ArenaVec::new(@cx), self.counter);
-            self.program.funs.insert(@cx, helper.name, helper);
-            formation.function(@cx, helper, ArenaVec::new(@cx), ArenaVec::new(@cx));
-            i = i + 1usize;
-        }
         let fun = set_apart(@cx, self.types.table, fun, outer, self.counter);
         formation.function(@cx, fun, outer, outer_premises);
         if located {
@@ -1274,19 +1254,6 @@ impl ValueTypes['k] {
         self.get(&cx, name).unwrap()
     }
 
-    // Promotion can add values of its own. Only functions with branded locals need this map.
-    fn for_promotion(self, @cx: Domain!['k]) -> ArenaMap[Name['k], Type['k], Unkeyed, 'k] {
-        let out = self.named.clone(@cx);
-        var i = 0usize;
-        while i < self.numbered.len(&cx) {
-            match self.numbered.at(&cx, i) {
-                Some(value) => { let previous = out.insert(@cx, value.name, value.ty); },
-                None => (),
-            };
-            i = i + 1usize;
-        }
-        out
-    }
 }
 
 // Read the suffix of an SSA operand. Compare the full name at the slot, since a named
@@ -2553,28 +2520,6 @@ impl FnLower['k] {
         let fun = Fun.{ name: self.name, params: sig.params, premises: sig.premises, ret: sig.ret, ptypes: sig.ptypes, blocks,
             locals: self.locals, is_unsafe: sig.is_unsafe, home: Option::Some.(self.home), pos: self.node_pos, shared: sig.shared,
             inline: self.inline(&cx), exposure: sig_exposure(sig.decl) };
-        let brands: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
-        i = 0usize;
-        while i < sig.params.len(&cx) {
-            if C::same_kind(sig.params.at(&cx, i).kind, Kind::Brand) {
-                brands.insert(@cx, sig.params.at(&cx, i).name);
-            }
-            i = i + 1usize;
-        }
-        var branded = false;
-        i = 0usize;
-        while !branded && i < self.locals.len(&cx) {
-            let free = free_brands(@cx, self.locals.at(&cx, i).ty).keys(@cx);
-            var k = 0usize;
-            while k < free.len(&cx) {
-                branded = branded || !brands.contains(&cx, free.at(&cx, k));
-                k = k + 1usize;
-            }
-            i = i + 1usize;
-        }
-        if branded {
-            self.lowering.copy(&cx).value_types.insert(@cx, fun_key(fun), self.vty.for_promotion(@cx));
-        }
         self.lowering.copy(&cx).sites.insert(@cx, fun_key(fun), self.sites);
         self.lowering.copy(&cx).callees.insert(@cx, fun_key(fun), self.callees);
         fun
@@ -5023,7 +4968,7 @@ fn has_member(&cx: Domain!['k], members: Seq[C::Member['k], 'k], name: Name['k])
 }
 
 // The core program for a resolved, signature-built package graph: every body inferred, lowered,
-// its place contracts planned and its branded roots promoted.
+// and its place contracts planned.
 forall 'k.
 fn lower(@cx: Domain!['k], table: Tables['k], r: Resolver['k], sigs: Signatures['k], counter: Fresh['k]) -> Program['k] {
     lower_inferred(@cx, table, r, sigs, infer(@cx, table, r, sigs, counter).out, counter)
@@ -5045,7 +4990,7 @@ forall 'k.
 fn lower_inferred(@cx: Domain!['k], table: Tables['k], r: Resolver['k], sigs: Signatures['k], results: Results['k], counter: Fresh['k]) -> Program['k] {
     let program = Program.{ types: sigs.types, funs: ArenaMap::new(@cx), externs: ArenaMap::new(@cx), datas: ArenaMap::new(@cx), consts: ArenaMap::new(@cx), traits: sigs.traits, instances: ArenaMap::new(@cx) };
     let lowering = Lowering.{ r, sigs, results, program, types: Types::new(@cx, table, program, counter), counter, datas: ArenaMap::new(@cx),
-        closures: ref_in(@cx, 0u64), value_types: ArenaMap::new(@cx), sites: ArenaMap::new(@cx), callees: ArenaMap::new(@cx),
+        closures: ref_in(@cx, 0u64), sites: ArenaMap::new(@cx), callees: ArenaMap::new(@cx),
         lent_takers: ArenaMap::new(@cx), specials: ArenaSet::new(@cx), pending_specials: ArenaVec::new(@cx),
         method_specials: ArenaSet::new(@cx), method_keys: ArenaVec::new(@cx), pending_methods: ArenaVec::new(@cx) };
     let lowered = lowering.run(@cx);

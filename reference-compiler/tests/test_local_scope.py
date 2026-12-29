@@ -1,4 +1,4 @@
-"""Strict core local scope, with frontend SSA transport of local witnesses."""
+"""Locals whose types mention a brand a block binds."""
 import unittest
 
 from kursal.check import check_program
@@ -10,12 +10,14 @@ from tests import test_closure_boundary
 class LocalScopeTests(unittest.TestCase):
     run_source = test_closure_boundary.ClosureBoundaryTests.run_source
 
-    def test_unused_local_cannot_reference_open_block_brand(self):
+    def test_local_may_mention_a_block_brand_but_no_unbound_one(self):
         for ty in ('(brand $k)', '(ptr (brand $k))'):
-            with self.subTest(ty=ty), self.assertRaisesRegex(KursError, 'function-generic free brands'):
+            check_program(parse_program(f'''(fun f u32 () (locals (&slot {ty}))
+                (entry () (= %r (const u32 0)) (ret %r))
+                (dead ($k) () (= %r (const u32 0)) (ret %r)))'''))
+            with self.subTest(ty=ty), self.assertRaisesRegex(KursError, "a local's type may mention only"):
                 check_program(parse_program(f'''(fun f u32 () (locals (&slot {ty}))
-                    (entry () (= %r (const u32 0)) (ret %r))
-                    (dead ($k) () (= %r (const u32 0)) (ret %r)))'''))
+                    (entry () (= %r (const u32 0)) (ret %r)))'''))
 
     def test_generic_static_and_existentially_bound_local_brands(self):
         check_program(parse_program('''(fun f (forall ($k) () u32 ()
@@ -32,11 +34,11 @@ class LocalScopeTests(unittest.TestCase):
                 read(w) as i32
             }''', 7)
 
-    def test_local_witness_lending_uses_generic_adapter(self):
+    def test_local_witness_is_lent_in_place(self):
         self.run_source('''forall 'a. fn touch(@x: core::cap::Brand['a]) -> u32 { 7u32 }
             fn main() -> i32 { var exists 'a. w = core::cap::fresh(); touch(@w) as i32 }''', 7)
 
-    def test_indirect_lending_adapter_retains_brand_arguments(self):
+    def test_local_witness_is_lent_through_a_function_value(self):
         self.run_source('''forall 'a. fn touch(@x: core::cap::Brand['a]) -> u32 { 7u32 }
             fn main() -> i32 {
                 var exists 'a. w = core::cap::fresh();
@@ -44,7 +46,7 @@ class LocalScopeTests(unittest.TestCase):
                 action(@w) as i32
             }''', 7)
 
-    def test_partial_linear_product_reconstructs_after_field_store(self):
+    def test_partial_linear_product_is_whole_after_field_store(self):
         self.run_source('''exposed struct H! { value: u32 }
             forall 'a. exposed struct Tagged! { witness: core::cap::Brand['a], h: H! }
             fn main() -> i32 {
@@ -58,7 +60,7 @@ class LocalScopeTests(unittest.TestCase):
                 value as i32
             }''', 7)
 
-    def test_lending_projected_field_restores_product(self):
+    def test_lending_a_field_of_a_locally_branded_product(self):
         self.run_source('''forall 'a. exposed struct Tagged { witness: core::cap::Brand['a], n: u32 }
             fn bump(@n: u32) -> () { n = n + 1u32; }
             fn main() -> i32 {
@@ -68,7 +70,7 @@ class LocalScopeTests(unittest.TestCase):
                 tagged.n as i32
             }''', 7)
 
-    def test_trait_lending_adapter(self):
+    def test_local_witness_is_lent_to_a_trait_method(self):
         self.run_source('''forall 'a. trait Touch { fn touch(@x: core::cap::Brand['a]) -> u32; }
             forall 'a. instance Touch['a] {
                 fn touch(@x: core::cap::Brand['a]) -> u32 { 7u32 }
@@ -78,13 +80,12 @@ class LocalScopeTests(unittest.TestCase):
                 Touch['a]::touch(@w) as i32
             }''', 7)
 
-    def test_promoted_lends_cannot_hide_overlap(self):
+    def test_lends_of_a_local_witness_cannot_overlap(self):
         with self.assertRaisesRegex(KursError, 'overlap'):
             self.run_source('''forall 'a. fn touch(@x: core::cap::Brand['a], @y: core::cap::Brand['a]) -> u32 { 7u32 }
                 fn main() -> i32 { var exists 'a. w = core::cap::fresh(); touch(@w, @w) as i32 }''', 7)
 
     def test_match_on_a_locally_branded_sum_in_place(self):
-        # The switch is on the enum's value; each arm holds the payload and rebuilds the enum.
         self.run_source('''forall 'a. exposed enum E { A(core::cap::Brand['a], u32), B }
             forall 'a. exposed struct M { e: E['a], n: u32 }
             fn main() -> i32 {
@@ -96,13 +97,11 @@ class LocalScopeTests(unittest.TestCase):
                 match e { E::A(_, x) => (k + m + x + n) as i32, E::B => 0i32 }
             }''', 5 + 7 + 5 + 2)
 
-    def test_locally_branded_sum_tag_has_frontend_diagnostic(self):
-        from kursal.lower import LowerError
-        with self.assertRaisesRegex(LowerError, 'structural SSA lowering'):
-            self.run_source('''forall 'a. exposed enum E { A(core::cap::Brand['a]) }
-                fn main() -> i32 {
-                    let exists 'a. w = core::cap::fresh();
-                    var value = E::A.(w);
-                    let tag = core::mem::enum_variant(@value);
-                    match value { E::A(payload) => tag as i32 }
-                }''', 0)
+    def test_tag_of_a_locally_branded_sum(self):
+        self.run_source('''forall 'a. exposed enum E { A(core::cap::Brand['a]), B }
+            fn main() -> i32 {
+                let exists 'a. w = core::cap::fresh();
+                var value = E::A.(w);
+                let tag = core::mem::enum_variant(@value);
+                match value { E::A(payload) => (tag + 7u32) as i32, E::B => 0i32 }
+            }''', 7)

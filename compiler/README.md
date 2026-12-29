@@ -30,7 +30,7 @@ the phase computed, as text, for comparison with the reference in the tests.
 | `sigs::dump` | | signatures as text |
 | `infer::inference` | `infer.py` | type inference of function bodies: each node's type, what each call calls, local bindings and captures |
 | `infer::dump` | | what inference found, as text |
-| `lower::lowering`, `lower::placeflow`, `lower::promote` | `lower.py`, `placeflow.py`, `promote.py` | control flow, local SSA values and block arguments, places and their contracts |
+| `lower::lowering`, `lower::placeflow` | `lower.py`, `placeflow.py` | control flow, local SSA values and block arguments, places and their contracts |
 | `check::checker` | `check.py` | the KURS checker; it records every SSA value's type by `FunKey` |
 | `backend::mangle`, `backend::plan`, `backend::cgen` | `mangle.py`, `plan.py`, `cgen.py` | symbol names (with SHA-256); what a function's C leaves out; checked KURS to C |
 | `main` | `__main__.py` | the command line, and an arena for each group of phases |
@@ -167,13 +167,13 @@ for the whole compiler, so each group of phases runs in an arena of its own.
 
 | Group | Phases | Hands on |
 |---|---|---|
-| front end, `'f` | the command line; parsing, resolving, signatures, inference, lowering with place flow and promotion; or reading KURS | `main::Handoff['f]`: the core program, the `Fresh` counter, the entry's name, `build`'s output path |
+| front end, `'f` | the command line; parsing, resolving, signatures, inference, lowering with place flow; or reading KURS | `main::Handoff['f]`: the core program, the `Fresh` counter, the entry's name, `build`'s output path |
 | core, `'c` | checking, mangling, and C emission | the C, printed or written before `cc` runs |
 
 The core program is where the pipeline is narrowest: it is self-contained (the `check`, `c` and
 `readable` commands start from it, read from KURS), while the syntax trees, the resolver, the
 signatures and what inference found are not needed after lowering. Lowering stays in the front end
-because place flow and promotion report errors through the resolver, in their files.
+because place flow reports errors through the resolver, in their files.
 
 The front end copies its handoff into the core arena with `kurs::transfer::copy_program`,
 `std::arena::copy_str` and `types::ops::carry_fresh`, then destroys the front-end arena.

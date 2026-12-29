@@ -234,13 +234,17 @@ class Formation:
         for t in (*fun.ptypes, fun.ret):
             self.fits(t, C.ANY, env)
         self.written((*fun.ptypes, fun.ret), env)
-        # `'static` is in scope everywhere, so a local may mention it as it may a generic brand.
-        generic_brands = {"static"} | {p.name for p in outer + fun.params if p.kind == C.BRAND}
+        # A local may mention a brand of the function, `'static`, or a brand a block of the function binds;
+        # the checker requires each in scope where the local is accessed and kept by the edges it crosses.
+        bound = {"static"} | {p.name for p in outer + fun.params if p.kind == C.BRAND}
+        bound.update(b for block in fun.blocks for b in block.brands)
+        bound.update(b for block in fun.blocks for i in block.instrs if i.op is C.Op.OPEN for b in i.binders)
+        locals_scope = self.extend(env, tuple(C.Param(b, C.BRAND) for b in sorted(bound) if b not in env))
         for _, t in fun.locals:
-            if not free_brands(t) <= generic_brands:
-                self.fail("local types may mention only function-generic free brands and 'static")
-            self.fits(t, C.ANY, env)
-            self.written((t,), env)
+            if not free_brands(t) <= bound:
+                self.fail("a local's type may mention only a brand of its function or one a block of it binds")
+            self.fits(t, C.ANY, locals_scope)
+            self.written((t,), locals_scope)
         for block in fun.blocks:
             self.pos = block.pos
             if any(env.get(b) == C.BRAND for b in block.brands):

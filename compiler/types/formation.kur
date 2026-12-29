@@ -569,8 +569,10 @@ exposed(package) impl Formation[D, 'k] {
     }
 
     // The brands a local's type may mention: the function's brand parameters (`params`, an
-    // instance's first) and `'static`, which is in scope everywhere. Every edge keeps them.
-    fn generic_brands(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k]) -> ArenaSet[Name['k], Unkeyed, 'k] {
+    // instance's first), `'static`, which is in scope everywhere, and each brand a block of `fun`
+    // takes or opens. The checker requires each in scope where the local is accessed and kept by the
+    // edges it crosses.
+    fn bound_brands(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k], fun: Fun['k]) -> ArenaSet[Name['k], Unkeyed, 'k] {
         let generic: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         generic.insert(@cx, self.types.table.name(@cx, "static"));
         var g = 0usize;
@@ -580,28 +582,50 @@ exposed(package) impl Formation[D, 'k] {
             }
             g = g + 1usize;
         }
+        var k = 0usize;
+        while k < fun.blocks.len(&cx) {
+            let block = fun.blocks.at(&cx, k);
+            var i = 0usize;
+            while i < block.brands.len(&cx) {
+                generic.insert(@cx, block.brands.at(&cx, i));
+                i = i + 1usize;
+            }
+            var n = 0usize;
+            while n < block.instrs.len(&cx) {
+                let instr = block.instrs.at(&cx, n);
+                if instr.op.is(Op::Open) {
+                    var j = 0usize;
+                    while j < instr.binders.len(&cx) {
+                        generic.insert(@cx, instr.binders.at(&cx, j));
+                        j = j + 1usize;
+                    }
+                }
+                n = n + 1usize;
+            }
+            k = k + 1usize;
+        }
         generic
     }
 
-    // A local's type `t` mentions only the brands of `generic` (`generic_brands`).
-    fn local_brands(self, @cx: Domain!['k], t: Type['k], generic: ArenaSet[Name['k], Unkeyed, 'k]) {
+    // A local's type `t` mentions only the brands of `bound` (`bound_brands`).
+    fn local_brands(self, @cx: Domain!['k], t: Type['k], bound: ArenaSet[Name['k], Unkeyed, 'k]) {
         let brands = free_brands(@cx, t).keys(@cx);
         var b = 0usize;
         while b < brands.len(&cx) {
-            if !generic.contains(&cx, brands.at(&cx, b)) {
-                self.fail_static(&cx, "local types may mention only function-generic free brands and 'static");
+            if !bound.contains(&cx, brands.at(&cx, b)) {
+                self.fail_static(&cx, "a local's type may mention only a brand of its function or one a block of it binds");
             }
             b = b + 1usize;
         }
     }
 
     // The brands of the locals of a function lowering formed before its KURS passes, in order: the
-    // passes keep them the function's own (`local_brands`).
+    // passes keep them bound in the function (`local_brands`).
     fn lowered_locals(self, @cx: Domain!['k], fun: Fun['k], params: ArenaVec[Param['k], 'k]) {
-        let generic = self.generic_brands(@cx, params);
+        let bound = self.bound_brands(@cx, params, fun);
         var l = 0usize;
         while l < fun.locals.len(&cx) {
-            self.local_brands(@cx, fun.locals.at(&cx, l).ty, generic);
+            self.local_brands(@cx, fun.locals.at(&cx, l).ty, bound);
             l = l + 1usize;
         }
     }
@@ -625,13 +649,23 @@ exposed(package) impl Formation[D, 'k] {
         self.fits(@cx, fun.ret, Kind::Any, env);
         self.written(@cx, Seq::view(fun.ptypes), env);
         self.written_type(@cx, fun.ret, env);
-        let generic = self.generic_brands(@cx, params);
+        let bound = self.bound_brands(@cx, params, fun);
+        let extra: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
+        let names = bound.keys(@cx);
+        var x = 0usize;
+        while x < names.len(&cx) {
+            if env.get(&cx, names.at(&cx, x)).is_none() {
+                extra.push(@cx, names.at(&cx, x));
+            }
+            x = x + 1usize;
+        }
+        let locals_scope = if extra.is_empty(&cx) { env } else { self.extend(@cx, env, params_of(@cx, Seq::view(extra), Kind::Brand)) };
         var l = 0usize;
         while l < fun.locals.len(&cx) {
             let t = fun.locals.at(&cx, l).ty;
-            self.local_brands(@cx, t, generic);
-            self.fits(@cx, t, Kind::Any, env);
-            self.written_type(@cx, t, env);
+            self.local_brands(@cx, t, bound);
+            self.fits(@cx, t, Kind::Any, locals_scope);
+            self.written_type(@cx, t, locals_scope);
             l = l + 1usize;
         }
         var n = 0usize;
